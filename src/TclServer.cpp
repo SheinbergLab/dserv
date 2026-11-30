@@ -2095,6 +2095,42 @@ static int subprocess_eval_command(ClientData data, Tcl_Interp *interp,
     return TCL_OK;
 }
 
+/**************************** dservTimestamp ****************************/
+
+/*
+ * dservTimestamp NAME, as a TclServer sees it: inside a datapoint script
+ * (dpointSetScript / dpointAddScript / dservWhen) asking about the datapoint
+ * being DELIVERED, answer with that delivery's own stamp.
+ *
+ * The shared command (Dataserver.cpp) reads the table, i.e. the NEWEST value
+ * of NAME. A script runs some time after its datapoint was set; if NAME was
+ * set again in between, the table already holds the next stamp, and the
+ * script gets that one alongside the OLD value -- a value and a time that
+ * never belonged together. Measured 2026-11-30 on the psychophysics rig: a
+ * comparator line fell 2.04 ms after a flip and rose again 4.3 ms later;
+ * both deliveries queued behind the ess interp's work at that swap, and the
+ * fall's script read the rise's stamp, making an on-time edge "late" by a
+ * full refresh (ess_photo photo_din_edge). Every `dservTimestamp $dpoint` in
+ * lib/ has the same shape, so it is fixed here rather than in each caller.
+ *
+ * Any other name (or outside a datapoint script) still reads the table.
+ */
+static int tclserver_timestamp_command(ClientData data, Tcl_Interp *interp,
+                                       int objc, Tcl_Obj * const objv[])
+{
+  TclServer *tserv = (TclServer *) data;
+  if (objc >= 2) {
+    client_request_t *req = tserv->get_current_request();
+    if (req && req->type == REQ_DPOINT_SCRIPT && req->dpoint &&
+        req->dpoint->varname &&
+        !strcmp(req->dpoint->varname, Tcl_GetString(objv[1]))) {
+      Tcl_SetObjResult(interp, Tcl_NewWideIntObj(req->dpoint->timestamp));
+      return TCL_OK;
+    }
+  }
+  return dserv_timestamp_command(tserv->ds, interp, objc, objv);
+}
+
 /********************************* now *********************************/
 
 static int now_command (ClientData data, Tcl_Interp *interp,
@@ -3443,7 +3479,7 @@ static void add_tcl_commands(Tcl_Interp *interp, TclServer *tserv)
   Tcl_CreateObjCommand(interp, "dservTouch",
 		       dserv_touch_command, tserv->ds, NULL);
   Tcl_CreateObjCommand(interp, "dservTimestamp",
-		       dserv_timestamp_command, tserv->ds, NULL);
+		       tclserver_timestamp_command, tserv, NULL);
   Tcl_CreateObjCommand(interp, "dservSetData",
 		       dserv_setdata_command, tserv->ds, NULL);
   Tcl_CreateObjCommand(interp, "dservSetData64",

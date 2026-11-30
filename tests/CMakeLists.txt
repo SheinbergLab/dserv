@@ -40,6 +40,16 @@ add_test(
 set_property(TEST subprocess_dup PROPERTY TIMEOUT 60)
 set_property(TEST subprocess_dup PROPERTY PASS_REGULAR_EXPRESSION "SUBPROCESS DUP TEST: ALL PASS")
 
+# End-to-end: dservTimestamp inside a datapoint script answers with the
+# delivered update's stamp even when a newer one is already in the table
+# (a comparator fall read its rise's time, 2026-11-30).
+add_test(
+    NAME dpoint_script_timestamp
+    COMMAND dserv -c "${CMAKE_SOURCE_DIR}/tests/test_dpoint_script_timestamp.tcl"
+)
+set_property(TEST dpoint_script_timestamp PROPERTY TIMEOUT 60)
+set_property(TEST dpoint_script_timestamp PROPERTY PASS_REGULAR_EXPRESSION "DPOINT SCRIPT TIMESTAMP TEST: ALL PASS")
+
 add_test(
     NAME not_an_option
     COMMAND dserv --not_an_option
