@@ -47,6 +47,101 @@ static int  rec_valid;                 /* a store exists and was readable */
 
 static const char *reason = "unknown";
 static uint32_t    raw_cause;
+
+/* ---- the fault record (i.MX RT10xx: Teensy 4.x) ----
+ *
+ * Zephyr's own fatal handler prints the faulting PC to the board console, which
+ * on a Teensy is LPUART6 on pins 0/1 -- not USB -- and then HALTS. So a box that
+ * faults in the field goes dark with the only evidence on a header nobody has a
+ * wire on: no publishes, no ping, a silent USB console. Seen 2026-11-30, a
+ * Teensy 4.1 dying ~30 s into running its Ethernet uplink.
+ *
+ * Instead: write reason/PC/LR/thread/uptime into a record at the top of DTCM
+ * and reboot. The next boot latches the record, clears it, reports boot=fault
+ * and publishes the details as state/fault. PC/LR resolve with addr2line on
+ * zephyr.elf.
+ *
+ * WHY DTCM. Neither the app nor MCUboot places anything there (both run from
+ * OCRAM, zephyr,sram; the map's .dtcm_* sections are empty), the boot ROM
+ * works in OCRAM, and TCM is not cleared by a system reset -- so the record
+ * survives the reboot and the bootloader between. The SNVS_LP general purpose
+ * registers were tried first (+118..+120) and read back as unwritable from
+ * Zephyr even with CCGR5 CG14/15 on; not worth more OTA rounds to find out why.
+ *
+ * Retention is CHECKED, not assumed: each boot leaves a canary in the record
+ * and the next one reports whether it was still there, so "none" can only mean
+ * "no fault" once a reset has been seen to keep the record. */
+#if defined(CONFIG_SOC_SERIES_IMXRT10XX) && DT_HAS_CHOSEN(zephyr_dtcm)
+#include <zephyr/devicetree.h>
+#include <zephyr/fatal.h>
+#include <zephyr/sys/reboot.h>
+
+#define FAULT_MAGIC  0xFA170000u       /* | reason (8 bits) */
+#define FAULT_CANARY 0xC0FFEE17u
+#define FAULT_REC    ((volatile uint32_t *) (DT_REG_ADDR(DT_CHOSEN(zephyr_dtcm)) + \
+			DT_REG_SIZE(DT_CHOSEN(zephyr_dtcm)) - 32))
+/*   [0] magic | reason   -- written last, marks it complete
+ *   [1] PC  [2] LR  [3..4] thread name (8 chars)  [5] canary  [6] uptime s
+ * The reason is a k_fatal_error_reason, which on ARM runs past 16
+ * (K_ERR_ARCH_START): +121 kept 4 bits and printed a bus fault (25) as 9. */
+
+void k_sys_fatal_error_handler(unsigned int why, const struct arch_esf *esf)
+{
+	volatile uint32_t *r = FAULT_REC;
+	const char *tn = k_thread_name_get(k_current_get());
+	char name[8] = {0};
+	uint32_t w0, w1;
+	uint32_t up_s = (uint32_t) (k_uptime_get() / 1000);
+
+	if (tn) {
+		strncpy(name, tn, sizeof name);
+	}
+	memcpy(&w0, name, 4);
+	memcpy(&w1, name + 4, 4);
+	r[1] = esf ? esf->basic.pc : 0;
+	r[2] = esf ? esf->basic.lr : 0;
+	r[3] = w0;
+	r[4] = w1;
+	r[6] = up_s;
+	r[0] = FAULT_MAGIC | (why & 0xffu);
+	__DSB();
+	sys_reboot(SYS_REBOOT_COLD);
+	CODE_UNREACHABLE;
+}
+#define HAVE_FAULT_REC 1
+#endif
+
+static char fault_str[96] = "none";
+
+static void fault_load(void)
+{
+#if defined(HAVE_FAULT_REC)
+	volatile uint32_t *r = FAULT_REC;
+	uint32_t m = r[0];
+	int kept = (r[5] == FAULT_CANARY);
+
+	r[5] = FAULT_CANARY;              /* for the NEXT boot to find */
+	if ((m & 0xffff0000u) != FAULT_MAGIC) {
+		/* Power-on leaves TCM random, so no canary after a cold start is
+		 * expected; after a reset it means the record cannot survive one. */
+		strcpy(fault_str, kept ? "none" : "none (record not retained by last reset)");
+		return;
+	}
+	char name[9] = {0};
+	uint32_t w0 = r[3], w1 = r[4];
+
+	memcpy(name, &w0, 4);
+	memcpy(name + 4, &w1, 4);
+	snprintf(fault_str, sizeof fault_str,
+		 "reason %u pc 0x%08x lr 0x%08x thread %s up_s %u",
+		 (unsigned) (m & 0xffu), (unsigned) r[1], (unsigned) r[2],
+		 name[0] ? name : "?", (unsigned) r[6]);
+	r[0] = 0;                          /* latch and clear, like the cause */
+	reason = "fault";
+#endif
+}
+
+const char *box_boot_fault(void) { return fault_str; }
 static char        img_ver[16];
 static int         on_trial;
 
@@ -180,6 +275,7 @@ void box_boot_init(void)
 	 * meeting (net.ip, sync/source, persist=FAILED). Read once, latch, clear;
 	 * every later caller gets the latch. */
 	(void) hwinfo_clear_reset_cause();
+	fault_load();          /* a recorded fault outranks the reset bits */
 
 	rec_load();
 

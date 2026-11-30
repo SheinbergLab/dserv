@@ -62,6 +62,12 @@ const char *box_boot_reason(void);
  * report the errno-equivalent alongside the word, as elsewhere in this tree. */
 uint32_t box_boot_reset_cause(void);
 
+/* The fault that caused this boot, if the last run died in Zephyr's fatal
+ * handler: "reason N pc 0x.. lr 0x.. thread NAME up_s N", else "none". Only
+ * the i.MX RT10xx records one (top of DTCM); elsewhere always "none".
+ * box_boot_reason() reads "fault" when this is set. */
+const char *box_boot_fault(void);
+
 /* Semver of the RUNNING image, from its MCUboot header ("0.0.2+0"), or NULL on
  * a build with no bootloader. NULL doubles as "none of the OTA fields below
  * mean anything here", so callers need no CONFIG_ ifdefs.

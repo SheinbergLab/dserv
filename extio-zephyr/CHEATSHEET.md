@@ -55,6 +55,9 @@ board Kconfig `select`s the hook for both cores, and a late-released cpu1
 re-running it switches MAIN_CLK to FRO12M over a LIVE cpu0, killing
 Ethernet + the 1588 clock; without this patch the dual-core image bricks
 networking at cpu1 release).
+`enet-nxp-tx-context` (Teensy 4.1 / RW612 `nxp,enet`: the TX-complete IRQ
+unref'd packets the driver never ref'd — pool corruption, then a bus fault
+~20 s into any Ethernet uplink; without it a Teensy 4.1 box dies on eth).
 `patches/superseded/` is history — never apply it.
 
 ## SWD flash (first install / recovery — OTA is the normal path)

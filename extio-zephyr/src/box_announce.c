@@ -131,6 +131,7 @@ static void announce_ident(const box_config_t *c)
 	 * register is cleared after that read, and it also carries the OTA verdicts
 	 * (trial/revert/rejected) that no register knows about. */
 	pub_str(c, "boot",      box_boot_reason());
+	pub_str(c, "fault",     box_boot_fault());
 	pub_str(c, "fw",        BOX_FW_VERSION);
 
 	/* OTA/bootloader facts, on every connect because dserv RETAINS datapoints:

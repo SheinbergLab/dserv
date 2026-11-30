@@ -3452,6 +3452,9 @@ int main(void)
 	 * bit, so a clean cold start sets nothing. */
 	box_console_printf("boot: %s (reset cause 0x%02x)\n",
 	       box_boot_reason(), (unsigned) box_boot_reset_cause());
+	if (strcmp(box_boot_fault(), "none") != 0) {
+		box_console_printf("boot: LAST RUN FAULTED: %s\n", box_boot_fault());
+	}
 #if defined(CONFIG_MCUBOOT_IMG_MANAGER)
 	/* Loud on purpose: a trial boot that nobody confirms REVERTS on the next
 	 * reset, and finding that out from a mysterious version rollback later is

@@ -1,0 +1,44 @@
+diff --git a/drivers/ethernet/eth_nxp_enet.c b/drivers/ethernet/eth_nxp_enet.c
+index e2191557df6..513937dcaef 100644
+--- a/drivers/ethernet/eth_nxp_enet.c
++++ b/drivers/ethernet/eth_nxp_enet.c
+@@ -187,7 +187,8 @@ static inline void eth_wait_for_ptp_ts(const struct device *dev, struct net_pkt
+ {
+ 	struct nxp_enet_mac_data *data = dev->data;
+ 
+-	net_pkt_ref(pkt);
++	/* extio patch: the reference is taken before ENET_SendFrame now. */
++	ARG_UNUSED(pkt);
+ 	while (k_sem_take(&data->ptp.ptp_ts_sem, K_MSEC(200)) != 0) {
+ 		LOG_ERR("error on take PTP semaphore");
+ 	}
+@@ -227,11 +228,28 @@ static int eth_nxp_enet_tx(const struct device *dev, struct net_pkt *pkt)
+ 	frame_is_timestamped =
+ 		eth_get_ptp_data(net_pkt_iface(pkt), pkt) || net_pkt_is_tx_timestamping(pkt);
+ 
++	/* extio patch (enet-nxp-tx-context): the TX-complete callback
++	 * (ts_register_tx_event) net_pkt_unref()s whatever packet it is handed as
++	 * the descriptor's context. Upstream handed it EVERY packet but took a
++	 * reference only for timestamped ones -- and only after ENET_SendFrame,
++	 * so the ISR could beat it. On ordinary traffic the ISR then dropped a
++	 * reference the driver never took, or read a packet the stack had already
++	 * freed: net_pkt pool corruption, ending in a precise bus fault in
++	 * eth_get_ptp_data() from the TX IRQ (Teensy 4.1, 2026-11-30, ~20 s into
++	 * a dserv uplink). Hand over a packet only when the driver holds a
++	 * reference for the callback to drop, and take it before the send. */
++	if (frame_is_timestamped) {
++		net_pkt_ref(pkt);
++	}
++
+ 	ret = ENET_SendFrame(data->base, &data->enet_handle, data->tx_frame_buf, total_len, RING_ID,
+-			     frame_is_timestamped, pkt);
++			     frame_is_timestamped, frame_is_timestamped ? pkt : NULL);
+ 
+ 	if (ret != kStatus_Success) {
+ 		LOG_ERR("ENET_SendFrame error: %d", ret);
++		if (frame_is_timestamped) {
++			net_pkt_unref(pkt);   /* never queued: the callback will not */
++		}
+ 		ENET_ReclaimTxDescriptor(data->base, &data->enet_handle, RING_ID);
+ 		return -EIO;
+ 	}
