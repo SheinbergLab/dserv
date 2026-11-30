@@ -305,10 +305,11 @@ module's DO, and everything above applies unchanged. The box model
 module's AO alone (or any sensor) goes to A3, the one pin that reaches both
 the ADC and a comparator (box pin 15, CMP1_IN2).
 
-A **Teensy 4.0/4.1** (firmware 0.4.0+115) does the same over USB: model
+A **Teensy 4.0/4.1** (firmware 0.4.0+117) does the same over USB: model
 `photo-cmp-teensy`. The sensor goes to A0 (pin 14: ain ch 7, CMP1_IN3), VCC to
-3.3V. The line is still box pin 15, a pad with no Teensy pin, since that
-board's analog pads are not box pins. Its DAC is 6-bit, so the minimum step
+3.3V. The line is box pin 13, a pad with no Teensy pin, since that board's
+analog pads are not box pins. (It was box pin 15 on +115/+116, but on the 4.1
+that pad is the Ethernet PHY's, and +117 reserves it.) Its DAC is 6-bit, so the minimum step
 is 192 counts rather than 100, and `cmp dac` takes 0-63. `state/cmp` still
 reports `dac` on the 8-bit scale, so the threshold formula below holds, and
 it always shows ` vref 1 hyst 2`, because vref 1 is that board's default.

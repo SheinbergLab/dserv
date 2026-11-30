@@ -38,10 +38,22 @@
 			       "T6","T9","T32","","","","T8","T7","T36","T37",
 			       "","","","","","","","","T35","T34";
 
-		/* B1_12/13 (box pins 28/29 = silk 35/34) belong to the ENET 1588
-		 * EVENT pinmux -- see &pinctrl below. Reserved so `pin 28 mode out`
-		 * cannot re-mux a pad the PTP block is holding. */
-		box-reserved = [1c 1d];
+		/* Every gpio2 pad the Ethernet owns is reserved, not just the ones
+		 * with silk. Not bonded out is NOT the same as unused:
+		 *   14, 15   B0_14/15  the DP83825 PHY's reset and INT/PWRDN
+		 *                      (teensy41.dts reset-gpios / int-gpios)
+		 *   20-27    B1_04..11 RMII: RXD0/1, CRS_DV, TXD0/1, TX_EN,
+		 *                      REF_CLK (the PHY's 50 MHz), RXER
+		 *   28, 29   B1_12/13  the ENET 1588 EVENT pinmux -- see &pinctrl
+		 *                      below (silk 35/34)
+		 * (MDC/MDIO are B1_14/15 = gpio2 30/31, beyond BOX_NPINS.)
+		 * box_gpio_apply_config() releases every pin it is not using with
+		 * GPIO_DISCONNECTED, and on this SoC the gpio driver writes the
+		 * pad's GPIO mux to do that -- so an unreserved RMII pad was taken
+		 * from the ENET at every boot from 0.4.0+80 (`off` releases the pad)
+		 * on: the PHY powers up, never links, the jack stays dark, and the
+		 * box reads net/link 0. Fixed in +117. */
+		box-reserved = [0e 0f 14 15 16 17 18 19 1a 1b 1c 1d];
 
 		/* ain channel -> what is printed. Identical to the teensy40: the
 		 * same eight adc1 inputs land on the same silk names on both

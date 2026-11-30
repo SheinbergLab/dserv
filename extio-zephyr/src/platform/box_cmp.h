@@ -19,11 +19,14 @@
  * enabled, so no ain group is needed: the edges and state/cmp are all that
  * cross the wire. A group on the channel is only for SEEING the analog.
  *
- * Implemented, always as box pin 15, for:
- *   FRDM-MCXN947  A3 = P0_22 = ain ch 3 = CMP1_IN2 (the line's own pad); 8-bit DAC
- *   Teensy 4.0/4.1  A0 (T14) = GPIO_AD_B1_02 = ain ch 7 = CMP1_IN3; the line is
- *                 box pin 15, a pad not bonded out, since analog pads are not
- *                 box pins there; 6-bit DAC, so a 192-count minimum step
+ * Implemented for:
+ *   FRDM-MCXN947  box pin 15: A3 = P0_22 = ain ch 3 = CMP1_IN2 (the line's own
+ *                 pad); 8-bit DAC
+ *   Teensy 4.0/4.1  box pin 13 (15 through +116, but on the 4.1 that pad is
+ *                 the Ethernet PHY's): A0 (T14) = GPIO_AD_B1_02 = ain ch 7 =
+ *                 CMP1_IN3; the line is a pad not bonded out, since analog
+ *                 pads are not box pins there; 6-bit DAC, so a 192-count
+ *                 minimum step
  * On every other board these are stubs and a cmp pin behaves as plain ain.
  */
 #ifndef BOX_CMP_H

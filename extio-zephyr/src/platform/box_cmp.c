@@ -119,13 +119,15 @@ static void hw_off(void)
  * every ADC pad is also a comparator input; the one wired here is Teensy A0
  * (T14) = GPIO_AD_B1_02 = ADC1_IN7 (ain ch 7 in boards/teensy4x.overlay) =
  * CMP1_IN3. On this board the analog pads are NOT box pins (box pins are
- * gpio2 bits), so the line needs a box pin of its own: box pin 15 =
- * GPIO_B0_15, which is not bonded out on either Teensy (its silk is "") --
- * the same number as the MCXN947's, so `pin 15 mode cmp` means the same
- * thing on both. Its pad is set disconnected in cmp mode like any cmp pin.
+ * gpio2 bits), so the line needs a box pin of its own: box pin 13 =
+ * GPIO_B0_13, which is not bonded out on either Teensy (its silk is "")
+ * and is wired to nothing on the 4.1 either. NOT 15, which it was through
+ * +116: on the 4.1 B0_15 is the Ethernet PHY's INT/PWRDN line, and is now
+ * reserved there (teensy41.overlay). Its pad is set disconnected in cmp mode
+ * like any cmp pin.
  * Other comparator-capable ain channels on the 4.0's edge pins, for later:
  * ch6 A4/T18 (CMPx_IN0), ch5 A5/T19 (CMP4_IN2), ch0 A7/T21 (CMP1_IN6). */
-#define CMP_BOX_PIN    15
+#define CMP_BOX_PIN    13
 #define CMP_PIN_NAME   "A0 (T14)"
 #define CMP_AIN_CH     7
 #define CMP_DAC_LEVELS 64             /* VOSEL: Vin * (code + 1) / 64, ~52 mV a step */
