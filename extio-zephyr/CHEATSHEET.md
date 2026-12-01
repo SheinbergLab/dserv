@@ -47,8 +47,13 @@ cd ~/zephyrproject/zephyr
 git apply ~/src/dserv/extio-zephyr/patches/*.patch
 ```
 
+Every build checks this (`zephyr_patches_check`, before the app compiles;
+`cmake/check_zephyr_patches.cmake`) and FAILS naming any patch the tree
+lacks. `EXTIO_ALLOW_UNPATCHED=1` builds anyway with a warning -- for trying
+a new Zephyr only, never for an image you publish.
+
 `git apply` is all-or-nothing: one patch that does not apply means NONE
-are applied. Check what a tree has (before a build you mean to publish):
+are applied. The same check by hand:
 
 ```sh
 cd ~/zephyrproject/zephyr && for p in ~/src/dserv/extio-zephyr/patches/*.patch; do git apply --reverse --check "$p" 2>/dev/null && echo "ok      $(basename $p)" || echo "MISSING $(basename $p)"; done

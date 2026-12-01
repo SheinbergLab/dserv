@@ -220,6 +220,17 @@ add_custom_target(box_version_h ALL
   VERBATIM)
 add_dependencies(app box_version_h)
 
+# The Zephyr tree must carry every fix in patches/ -- checked on EVERY build,
+# before app compiles; cmake/check_zephyr_patches.cmake says why.
+add_custom_target(zephyr_patches_check ALL
+  COMMAND ${CMAKE_COMMAND}
+          -DPATCH_DIR=${CMAKE_CURRENT_SOURCE_DIR}/patches
+          -DZEPHYR_BASE=${ZEPHYR_BASE}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_zephyr_patches.cmake
+  COMMENT "Zephyr carried patches present"
+  VERBATIM)
+add_dependencies(app zephyr_patches_check)
+
 # The portable core (forked from wiznet-io, pico_* -> box_*) plus the RW612/Zephyr
 # platform layer, added building-block by building-block.
 target_include_directories(app PRIVATE src src/core src/platform)
