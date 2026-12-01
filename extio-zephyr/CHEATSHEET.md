@@ -74,7 +74,9 @@ Ethernet + the 1588 clock; without this patch the dual-core image bricks
 networking at cpu1 release).
 `enet-nxp-tx-context` (Teensy 4.1 / RW612 `nxp,enet`: the TX-complete IRQ
 unref'd packets the driver never ref'd — pool corruption, then a bus fault
-~20 s into any Ethernet uplink; without it a Teensy 4.1 box dies on eth).
+~20 s into any Ethernet uplink; without it a Teensy 4.1 box dies on eth;
+also returns the TX buffer token when `ENET_SendFrame` fails, which upstream
+leaks -- with one TX buffer that would stall all sending for good).
 `patches/superseded/` is history — never apply it.
 
 ## SWD flash (first install / recovery — OTA is the normal path)

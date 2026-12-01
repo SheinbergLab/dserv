@@ -1,5 +1,5 @@
 diff --git a/drivers/ethernet/eth_nxp_enet.c b/drivers/ethernet/eth_nxp_enet.c
-index e2191557df6..513937dcaef 100644
+index e2191557df6..4d393872337 100644
 --- a/drivers/ethernet/eth_nxp_enet.c
 +++ b/drivers/ethernet/eth_nxp_enet.c
 @@ -187,7 +187,8 @@ static inline void eth_wait_for_ptp_ts(const struct device *dev, struct net_pkt
@@ -12,7 +12,7 @@ index e2191557df6..513937dcaef 100644
  	while (k_sem_take(&data->ptp.ptp_ts_sem, K_MSEC(200)) != 0) {
  		LOG_ERR("error on take PTP semaphore");
  	}
-@@ -227,11 +228,28 @@ static int eth_nxp_enet_tx(const struct device *dev, struct net_pkt *pkt)
+@@ -227,12 +228,32 @@ static int eth_nxp_enet_tx(const struct device *dev, struct net_pkt *pkt)
  	frame_is_timestamped =
  		eth_get_ptp_data(net_pkt_iface(pkt), pkt) || net_pkt_is_tx_timestamping(pkt);
  
@@ -40,5 +40,9 @@ index e2191557df6..513937dcaef 100644
 +			net_pkt_unref(pkt);   /* never queued: the callback will not */
 +		}
  		ENET_ReclaimTxDescriptor(data->base, &data->enet_handle, RING_ID);
++		/* Never queued, so no TxEvent will return this frame's token;
++		 * with one TX buffer, losing it stalls every later send. */
++		k_sem_give(&data->tx_buf_sem);
  		return -EIO;
  	}
+ 
