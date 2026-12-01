@@ -133,12 +133,22 @@ static int ptp_pair_read(uint64_t *box_us, uint64_t *ptp_us, uint32_t *window_us
 
 /* Re-anchor box_clock from PTP. Trusted, so it also teaches the rate estimator
  * the box-local-vs-PTP crystal error -- which is exactly what that estimator
- * was built for, now fed by a source with no transport jitter. */
+ * was built for, now fed by a source with no transport jitter.
+ *
+ * Refused unless the 1588 counter is at master time (box_ptp_synced). ptpconf
+ * sends cmd/ptp/offset to every live box, whatever its uplink, so a box with
+ * no PTP master gets one too. Before this check that box anchored its WHOLE
+ * clock to a free-running counter + the host's offset -- ~56 years wrong --
+ * set clock_ptp_held, and so refused the 1 Hz ticks that are its only real
+ * sync. Seen 2026-12-01 on the Teensy 4.1 phototrigger box moved to USB:
+ * sync/source "ptp", sync/offset_us -36.9 s, ticks stuck at 1. The stamp path
+ * (ptp_fresh) already refused that counter; this anchor did not. */
 static int ptp_reanchor(uint32_t *window_us)
 {
 	uint64_t box_us, ptp_us;
 
-	if (!ptp_offset_valid || ptp_pair_read(&box_us, &ptp_us, window_us) != 0) {
+	if (!ptp_offset_valid || !box_ptp_synced() ||
+	    ptp_pair_read(&box_us, &ptp_us, window_us) != 0) {
 		return -1;
 	}
 	box_clock_sync(&boxclk, (uint64_t)((int64_t) ptp_us + ptp_offset_us),
