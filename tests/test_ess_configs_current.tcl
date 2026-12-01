@@ -81,7 +81,8 @@ sqlite3 configdb :memory:
 foreach p {init_schema project_get_id get update values_equal mark_current
            clear_current current_modified publish_current_modified
            tags_to_json current_variant_args update_from_current
-           schema_store schema_get detail_json} {
+           schema_store schema_get detail_json schema_to_yajl
+           bulk_json set_param_bulk} {
     pull $p
 }
 namespace eval ess { variable param_types { ANY 0 TIME 1 VARIABLE 2 SUBJECT 3 STORAGE 4 STIM 5 } }
@@ -220,6 +221,34 @@ check "choices survive JSON"     [dict get $dj schema params cursor_mode type] {
 configdb eval { UPDATE configs SET protocol = 'nowhere' WHERE name = 'forage1' }
 check "no schema -> null"        [string match {*"schema":null*} [ess::configs::detail_json forage1]] 1
 check "unknown config errors"    [catch {ess::configs::detail_json nope}] 1
+
+puts "\nbulk: one param across several configs:"
+configdb eval {
+    UPDATE configs SET protocol = 'forage' WHERE name = 'forage1';
+    INSERT INTO configs (project_id, name, system, protocol, variant, params)
+    VALUES (1, 'forage2', 'joystick', 'forage', 'default', '{"juice_ml":0.4}'),
+           (1, 'forage3', 'joystick', 'forage', 'plain',   '{"juice_ml":0.4,"stick_show":1}');
+}
+proc stored { n } { return [dict get [ess::configs::get $n] params] }
+set bj [::yajl::json2dict [ess::configs::bulk_json {forage2 forage3 nope}]]
+check "preview: unknown left out"  [llength [dict get $bj configs]] 2
+check "preview: per-variant schema" [lsort [dict keys [dict get $bj schemas]]] \
+    {joystick/forage/default joystick/forage/plain}
+check "preview: sibling borrowed"  [dict get $bj schemas joystick/forage/plain exact] false
+
+check "unknown name fails all"     [catch {ess::configs::set_param_bulk {forage2 nope} stick_show 1}] 1
+check "...and changed nothing"     [dict exists [stored forage2] stick_show] 0
+check "empty value refused"        [catch {ess::configs::set_param_bulk {forage2} stick_show ""}] 1
+
+set ::DP(configs/current_modified) untouched
+check "set: counts real changes"   [ess::configs::set_param_bulk {forage2 forage3} stick_show 1] 1
+check "set: stored"                [dict get [stored forage2] stick_show] 1
+check "set: rest kept"             [dict get [stored forage2] juice_ml] 0.4
+check "republished drift"          [expr {$::DP(configs/current_modified) ne "untouched"}] 1
+check "1 and 1.0 is no change"     [ess::configs::set_param_bulk {forage2 forage3} stick_show 1.0] 0
+check "unset: counts"              [ess::configs::set_param_bulk {forage2 forage3} stick_show {} -unset 1] 2
+check "unset: gone"                [dict exists [stored forage3] stick_show] 0
+check "unset: rest kept"           [dict get [stored forage3] juice_ml] 0.4
 
 puts "\nvalues_equal:"
 check "lists of numbers"  [ess::configs::values_equal {1 0.5 0} {1.0 0.50 0}] 1

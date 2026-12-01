@@ -368,6 +368,18 @@ proc config_detail_json {name_or_id args} {
     ess::configs::detail_json $name_or_id {*}$args
 }
 
+# Several configs' params and schemas as JSON, for a bulk edit preview
+# Usage: config_bulk_json {name1 name2 ...} ?-project "proj"?
+proc config_bulk_json {names args} {
+    ess::configs::bulk_json $names {*}$args
+}
+
+# Store (or with -unset 1, stop storing) one param in several configs
+# Usage: config_set_param_bulk {name1 name2 ...} param value ?-unset 1?
+proc config_set_param_bulk {names param value args} {
+    ess::configs::set_param_bulk $names $param $value {*}$args
+}
+
 # Archive (soft delete) - fails if config is in any queue
 proc config_archive {name_or_id args} {
     ess::configs::archive $name_or_id {*}$args

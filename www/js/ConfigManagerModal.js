@@ -18,10 +18,18 @@
  *
  * Edits are a DRAFT until Save, which sends one config_update.
  *
+ * Bulk: tick configs in the list (or a whole system/protocol group) and
+ * "Set param…" stores one param's value in all of them -- or unsets it --
+ * after a per-config preview. Only the configs that would change are sent,
+ * in one all-or-nothing call; a config whose protocol does not declare the
+ * param is skipped.
+ *
  * Backend (configs interp):
  *   config_detail_json name           — config + cached param schema
  *   config_get_variant_options s p v  — variant arg choices
  *   config_update name -opt val ...   — write changed fields
+ *   config_bulk_json {names}          — several configs + their schemas
+ *   config_set_param_bulk {names} p v ?-unset 1?
  */
 
 class ConfigManagerModal {
@@ -35,6 +43,9 @@ class ConfigManagerModal {
         this.listFilter = '';
         this.paramFilter = '';
         this._seq = 0;            // drops a slow fetch overtaken by a newer select
+        this.checked = new Set(); // configs ticked for a bulk edit
+        this.mode = 'detail';     // 'detail' | 'bulk' (the right pane)
+        this.bulk = null;         // {data, param, op, value} while in bulk mode
     }
 
     get isOpen() { return !!this._overlay; }
@@ -59,7 +70,9 @@ class ConfigManagerModal {
         this._overlay?.remove();
         this._overlay = null;
         document.removeEventListener('keydown', this._onKey);
-        this.selected = this.detail = this.draft = null;
+        this.selected = this.detail = this.draft = this.bulk = null;
+        this.mode = 'detail';
+        this.checked.clear();
     }
 
     _build() {
@@ -77,6 +90,11 @@ class ConfigManagerModal {
                         <input type="text" class="ess-modal-input ess-cm-list-filter"
                                placeholder="Filter name, system, subject, tag" spellcheck="false">
                         <div class="ess-cm-list"></div>
+                        <div class="ess-cm-bulkbar">
+                            <span class="ess-cm-bulkbar-count"></span>
+                            <button class="ess-modal-btn" data-bulk="open" type="button">Set param…</button>
+                            <button class="ess-cm-icon" data-bulk="clear" type="button" title="Clear selection">×</button>
+                        </div>
                     </div>
                     <div class="ess-cm-detail"></div>
                 </div>
@@ -94,6 +112,12 @@ class ConfigManagerModal {
         document.body.appendChild(ov);
         this._overlay = ov;
         this.$ = (sel) => ov.querySelector(sel);
+
+        this.$('.ess-cm-bulkbar').addEventListener('click', (e) => {
+            const act = e.target.closest('[data-bulk]')?.dataset.bulk;
+            if (act === 'open') this.openBulk();
+            else if (act === 'clear') { this.checked.clear(); this._renderList(); }
+        });
 
         this.$('.ess-modal-close').addEventListener('click', () => this.close());
         ov.addEventListener('mousedown', (e) => { if (e.target === ov) this.close(); });
@@ -135,22 +159,74 @@ class ConfigManagerModal {
         const keys = [...groups.keys()].sort();
         const current = s.currentConfig?.name;
         const esc = (x) => this.ctl.escapeHtml(String(x ?? ''));
+        const attr = (x) => this.ctl.escapeAttr(String(x ?? ''));
+
+        // a ticked config that has left the project (deleted, renamed) is
+        // no longer tickable
+        const known = new Set((s.configs || []).map(c => c.name));
+        for (const n of [...this.checked]) if (!known.has(n)) this.checked.delete(n);
+
         const list = this.$('.ess-cm-list');
         list.innerHTML = keys.length === 0
             ? `<div class="ess-modal-empty">${(s.configs || []).length ? 'No match' : 'No configs in this project'}</div>`
-            : keys.map(k => `
-                <div class="ess-cm-group">${esc(k)}</div>
-                ${groups.get(k).sort((a, b) => a.name.localeCompare(b.name)).map(c => `
-                    <div class="ess-cm-item${c.name === this.selected ? ' selected' : ''}"
-                         data-name="${this.ctl.escapeAttr(c.name)}"
-                         title="${this.ctl.escapeAttr(`${c.system}/${c.protocol}/${c.variant}${c.subject ? ` · ${c.subject}` : ''}`)}">
+            : keys.map(k => {
+                const members = groups.get(k).sort((a, b) => a.name.localeCompare(b.name));
+                const nChecked = members.filter(c => this.checked.has(c.name)).length;
+                return `
+                <div class="ess-cm-group" data-group="${attr(k)}">
+                    <input type="checkbox" class="ess-cm-check" title="Tick every config shown in ${attr(k)}"
+                           ${nChecked === members.length ? 'checked' : ''}
+                           ${nChecked > 0 && nChecked < members.length ? 'data-partial="1"' : ''}>
+                    <span>${esc(k)}</span>
+                </div>
+                ${members.map(c => `
+                    <div class="ess-cm-item${c.name === this.selected && this.mode === 'detail' ? ' selected' : ''}"
+                         data-name="${attr(c.name)}"
+                         title="${attr(`${c.system}/${c.protocol}/${c.variant}${c.subject ? ` · ${c.subject}` : ''}`)}">
+                        <input type="checkbox" class="ess-cm-check" ${this.checked.has(c.name) ? 'checked' : ''}
+                               title="Tick to include in a bulk edit">
                         <span class="ess-cm-item-name">${esc(c.name)}</span>
                         ${c.name === current ? '<span class="ess-cm-dot" title="Loaded"></span>' : ''}
-                        <span class="ess-cm-item-subject">${esc(c.variant)}</span>
-                    </div>`).join('')}`).join('');
+                        <span class="ess-cm-item-variant">${esc(c.variant)}</span>
+                    </div>`).join('')}`;
+            }).join('');
 
-        list.querySelectorAll('.ess-cm-item').forEach(el =>
-            el.addEventListener('click', () => this.select(el.dataset.name)));
+        list.querySelectorAll('.ess-cm-group').forEach(g => {
+            const cb = g.querySelector('.ess-cm-check');
+            if (cb.dataset.partial) cb.indeterminate = true;
+            cb.addEventListener('change', () => {
+                const names = groups.get(g.dataset.group).map(c => c.name);
+                names.forEach(n => cb.checked ? this.checked.add(n) : this.checked.delete(n));
+                this._onChecksChanged();
+            });
+        });
+        list.querySelectorAll('.ess-cm-item').forEach(el => {
+            const cb = el.querySelector('.ess-cm-check');
+            cb.addEventListener('click', (e) => e.stopPropagation());
+            cb.addEventListener('change', () => {
+                if (cb.checked) this.checked.add(el.dataset.name);
+                else this.checked.delete(el.dataset.name);
+                this._onChecksChanged();
+            });
+            el.addEventListener('click', () => this.select(el.dataset.name));
+        });
+        this._renderBulkBar();
+    }
+
+    _onChecksChanged() {
+        this._renderList();
+        // the bulk view follows the selection it was opened on
+        if (this.mode === 'bulk') {
+            if (this.checked.size === 0) this._leaveBulk();
+            else this.openBulk();
+        }
+    }
+
+    _renderBulkBar() {
+        const bar = this.$('.ess-cm-bulkbar');
+        const n = this.checked.size;
+        bar.style.display = n ? '' : 'none';
+        this.$('.ess-cm-bulkbar-count').textContent = `${n} selected`;
     }
 
     // =====================================================================
@@ -164,6 +240,8 @@ class ConfigManagerModal {
         }
         const seq = ++this._seq;
         this.selected = name;
+        this.mode = 'detail';
+        this.bulk = null;
         this._renderList();
         this.$('.ess-cm-detail').innerHTML = '<div class="ess-modal-loading">Loading…</div>';
 
@@ -488,9 +566,15 @@ class ConfigManagerModal {
 
     _renderFooter() {
         if (!this._overlay) return;
+        const q = (a) => this.$(`[data-act="${a}"]`);
+        // the bulk view carries its own Apply; the footer is just Close
+        const bulk = this.mode === 'bulk';
+        for (const a of ['load', 'clone', 'delete', 'take-all', 'revert', 'save']) {
+            q(a).style.display = bulk ? 'none' : '';
+        }
+        if (bulk) return;
         const has = !!this.detail && !!this.draft;
         const dirty = this._isDirty();
-        const q = (a) => this.$(`[data-act="${a}"]`);
         q('save').disabled = !dirty;
         q('revert').disabled = !dirty;
         q('load').disabled = !has || dirty;
@@ -566,6 +650,236 @@ class ConfigManagerModal {
             await this.select(newName);
         } catch (e) {
             this.ctl.emit('log', { message: `Failed to save ${d.name}: ${e.message}`, level: 'error' });
+        }
+    }
+
+    // =====================================================================
+    // bulk: one param across the ticked configs
+    // =====================================================================
+
+    async openBulk() {
+        if (!this.checked.size) return;
+        if (this.mode !== 'bulk') {
+            if (this._isDirty() && !confirm(`Discard unsaved changes to ${this.selected}?`)) return;
+            this.detail = this.draft = null;   // re-read on the way back
+        }
+        this.mode = 'bulk';
+        const seq = ++this._seq;
+        const names = [...this.checked].sort();
+        this._renderList();
+        this._renderFooter();
+        const pane = this.$('.ess-cm-detail');
+        if (!this.bulk) pane.innerHTML = '<div class="ess-modal-loading">Loading…</div>';
+
+        let data;
+        try {
+            const w = (x) => this._tclWord(x);
+            const r = await this.ctl.sendConfigCommandAsync(`config_bulk_json ${w(names.map(w).join(' '))}`);
+            data = typeof r === 'string' ? JSON.parse(r) : r;
+        } catch (e) {
+            if (seq !== this._seq) return;
+            pane.innerHTML = `<div class="ess-modal-error">Could not read the selected configs: ${this.ctl.escapeHtml(e.message)}</div>`;
+            return;
+        }
+        if (seq !== this._seq || this.mode !== 'bulk') return;
+
+        // keep what was being set across a change of selection
+        const prev = this.bulk || {};
+        this.bulk = { data, param: prev.param || '', op: prev.op || 'set', value: prev.value ?? '' };
+        const params = this._bulkParams();
+        if (!params.has(this.bulk.param)) {
+            this.bulk.param = '';
+            this.bulk.value = '';
+        }
+        this._renderBulk();
+    }
+
+    _leaveBulk() {
+        this.mode = 'detail';
+        this.bulk = null;
+        if (this.selected) this.select(this.selected);
+        else { this._renderList(); this._renderDetail(); }
+    }
+
+    _schemaKey(c) { return `${c.system}/${c.protocol}/${c.variant}`; }
+
+    // every param the selected configs' protocols declare, or that one of
+    // them stores: name -> {info (a declaring schema's entry), declaredBy}
+    _bulkParams() {
+        const { configs, schemas } = this.bulk.data;
+        const out = new Map();
+        for (const c of configs) {
+            const sp = schemas[this._schemaKey(c)]?.params || {};
+            for (const [n, info] of Object.entries(sp)) {
+                const e = out.get(n) || { info: null, declaredBy: 0 };
+                e.info = e.info || info;
+                e.declaredBy++;
+                out.set(n, e);
+            }
+            for (const n of Object.keys(c.params || {})) {
+                if (!out.has(n)) out.set(n, { info: null, declaredBy: 0 });
+            }
+        }
+        return out;
+    }
+
+    // what applying would do to each selected config
+    _bulkRows() {
+        const { configs, schemas } = this.bulk.data;
+        const { param, op, value } = this.bulk;
+        return configs.map(c => {
+            const schema = schemas[this._schemaKey(c)];
+            const info = schema?.params?.[param];
+            const stored = Object.prototype.hasOwnProperty.call(c.params || {}, param);
+            const def = info ? info.default : undefined;
+            const skip = !!schema && !info;          // its protocol has no such param
+            const change = !skip && (op === 'unset'
+                ? stored
+                : !(stored && this._eq(c.params[param], value)));
+            return {
+                name: c.name, variant: c.variant, stored, def, skip, change,
+                now: stored ? c.params[param] : null,
+                after: op === 'unset' ? null : value,
+            };
+        });
+    }
+
+    _renderBulk() {
+        const pane = this.$('.ess-cm-detail');
+        const b = this.bulk;
+        const esc = (x) => this.ctl.escapeHtml(String(x ?? ''));
+        const attr = (x) => this.ctl.escapeAttr(String(x ?? ''));
+        const params = this._bulkParams();
+        const nConfigs = b.data.configs.length;
+        const paramOpts = ['', ...[...params.keys()].sort()].map(n => {
+            if (!n) return `<option value="" ${b.param ? '' : 'selected'}>— choose a param —</option>`;
+            const e = params.get(n);
+            const note = e.declaredBy < nConfigs ? ` (declared by ${e.declaredBy} of ${nConfigs})` : '';
+            const live = e.info?.live === '1' ? ' · live' : '';
+            return `<option value="${attr(n)}" ${n === b.param ? 'selected' : ''}>${esc(n)}${live}${esc(note)}</option>`;
+        }).join('');
+
+        pane.innerHTML = `
+            <div class="ess-cm-title">
+                <span class="ess-cm-title-name">Set a param on ${nConfigs} config${nConfigs === 1 ? '' : 's'}</span>
+            </div>
+            <div class="ess-cm-meta">Only the chosen param changes; everything else each config stores is kept.</div>
+            <div class="ess-cm-section">
+                <div class="ess-cm-fields ess-cm-bulk-fields">
+                    <label>Param</label>
+                    <select class="ess-modal-select" data-b="param">${paramOpts}</select>
+                    <label>Action</label>
+                    <select class="ess-modal-select" data-b="op">
+                        <option value="set" ${b.op === 'set' ? 'selected' : ''}>Store a value</option>
+                        <option value="unset" ${b.op === 'unset' ? 'selected' : ''}>Unset: load at default</option>
+                    </select>
+                    <label class="ess-cm-bulk-value-label">Value</label>
+                    <span class="ess-cm-bulk-value"></span>
+                </div>
+            </div>
+            <div class="ess-cm-section">
+                <div class="ess-cm-section-title">Preview</div>
+                <div class="ess-cm-brow ess-cm-phead">
+                    <span>config</span><span>variant</span><span>stored now</span><span>after</span><span></span>
+                </div>
+                <div class="ess-cm-bulk-rows"></div>
+            </div>
+            <div class="ess-cm-bulk-actions">
+                <button class="ess-modal-btn cancel" data-b="back" type="button">Back</button>
+                <button class="ess-modal-btn primary" data-b="apply" type="button"></button>
+            </div>`;
+
+        pane.querySelector('[data-b="param"]').addEventListener('change', (e) => {
+            b.param = e.target.value;
+            // start from the default, so a choice param shows a real choice
+            b.value = params.get(b.param)?.info?.default ?? '';
+            this._renderBulk();
+        });
+        pane.querySelector('[data-b="op"]').addEventListener('change', (e) => {
+            b.op = e.target.value;
+            this._renderBulk();
+        });
+        pane.querySelector('[data-b="back"]').addEventListener('click', () => this._leaveBulk());
+        pane.querySelector('[data-b="apply"]').addEventListener('click', () => this._applyBulk());
+
+        // the value control, typed by a declaring protocol
+        const showValue = b.param && b.op === 'set';
+        pane.querySelector('.ess-cm-bulk-value-label').style.visibility = showValue ? '' : 'hidden';
+        const vbox = pane.querySelector('.ess-cm-bulk-value');
+        if (showValue) {
+            vbox.innerHTML = this._valueControl(params.get(b.param)?.info?.type || '', b.value);
+            const ctl = vbox.firstElementChild;
+            ctl.addEventListener(ctl.tagName === 'SELECT' ? 'change' : 'input', () => {
+                b.value = ctl.value;
+                this._renderBulkRows();
+            });
+        }
+        this._renderBulkRows();
+    }
+
+    _renderBulkRows() {
+        const b = this.bulk;
+        const box = this.$('.ess-cm-bulk-rows');
+        const apply = this.$('[data-b="apply"]');
+        const esc = (x) => this.ctl.escapeHtml(String(x ?? ''));
+        if (!b.param) {
+            box.innerHTML = '<div class="ess-modal-empty">Choose a param to see what changes</div>';
+            apply.textContent = 'Apply';
+            apply.disabled = true;
+            return;
+        }
+        const rows = this._bulkRows();
+        const shown = (v, def) => v !== null
+            ? esc(v)
+            : `<span class="ess-cm-muted">${def === undefined ? 'not stored' : `default (${esc(def)})`}</span>`;
+        box.innerHTML = rows.map(r => `
+            <div class="ess-cm-brow${r.change ? '' : ' nochange'}">
+                <span>${esc(r.name)}</span>
+                <span class="ess-cm-muted">${esc(r.variant)}</span>
+                <span>${shown(r.now, r.def)}</span>
+                <span class="${r.change ? 'ess-cm-after' : ''}">${r.skip ? '' : shown(r.after, r.def)}</span>
+                <span class="ess-cm-muted">${r.skip ? 'protocol has no such param: skipped' : (r.change ? '' : 'no change')}</span>
+            </div>`).join('');
+
+        const n = rows.filter(r => r.change).length;
+        const empty = b.op === 'set' && String(b.value).trim() === '';
+        apply.disabled = n === 0 || empty;
+        apply.title = empty ? 'Enter a value (or choose Unset)' : '';
+        apply.textContent = n === 0 ? 'Nothing to change' : `Apply to ${n} config${n === 1 ? '' : 's'}`;
+    }
+
+    // a value control by param type: a choice list, a bool, or text
+    _valueControl(type, value) {
+        const attr = (x) => this.ctl.escapeAttr(String(x ?? ''));
+        const esc = (x) => this.ctl.escapeHtml(String(x ?? ''));
+        const t = String(type).trim();
+        const choices = /\s/.test(t) ? t.split(/\s+/) : (t === 'bool' || t === 'boolean') ? ['0', '1'] : null;
+        if (choices) {
+            const have = choices.some(c => this._eq(c, value));
+            const opts = (have || value === '' ? choices : [String(value), ...choices])
+                .map(c => `<option value="${attr(c)}" ${this._eq(c, value) ? 'selected' : ''}>${esc(c)}</option>`).join('');
+            return `<select class="ess-modal-select">${opts}</select>`;
+        }
+        return `<input type="text" class="ess-modal-input" value="${attr(value)}" spellcheck="false">`;
+    }
+
+    async _applyBulk() {
+        const b = this.bulk;
+        const names = this._bulkRows().filter(r => r.change).map(r => r.name);
+        if (!b?.param || !names.length) return;
+        const w = (x) => this._tclWord(x);
+        const list = w(names.map(w).join(' '));
+        const cmd = b.op === 'unset'
+            ? `config_set_param_bulk ${list} ${w(b.param)} {} -unset 1`
+            : `config_set_param_bulk ${list} ${w(b.param)} ${w(b.value)}`;
+        const what = b.op === 'unset' ? `Unset ${b.param}` : `Set ${b.param} = ${b.value}`;
+        try {
+            const n = await this.ctl.sendConfigCommandAsync(cmd);
+            this.ctl.emit('log', { message: `${what} in ${n} config${String(n) === '1' ? '' : 's'}`, level: 'info' });
+            this.ctl.refreshConfigList?.();
+            await this.openBulk();      // re-read: the preview now shows "no change"
+        } catch (e) {
+            this.ctl.emit('log', { message: `Bulk edit failed (nothing changed): ${e.message}`, level: 'error' });
         }
     }
 

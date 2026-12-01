@@ -1830,9 +1830,67 @@ body.ess-app {
     white-space: nowrap;
 }
 
-.ess-cm-item-subject {
+.ess-cm-item-variant {
     font-size: 10px;
     color: var(--ess-text-muted);
+}
+
+.ess-cm-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ess-cm-check {
+    margin: 0;
+    flex-shrink: 0;
+    accent-color: var(--ess-accent);
+    cursor: pointer;
+}
+
+/* the selection's own bar, under the list */
+.ess-cm-bulkbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--ess-border);
+    font-size: 11px;
+    color: var(--ess-text-secondary);
+}
+.ess-cm-bulkbar-count { flex: 1; }
+
+/* bulk preview: config | variant | stored now | after | note */
+.ess-cm-brow {
+    display: grid;
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr);
+    align-items: center;
+    gap: 10px;
+    padding: 4px;
+    font-size: 11px;
+    border-bottom: 1px solid var(--ess-border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.ess-cm-brow > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.ess-cm-brow.ess-cm-phead { font-family: inherit; }
+.ess-cm-brow.nochange { opacity: 0.55; }
+.ess-cm-after { color: var(--ess-accent); }
+.ess-cm-muted { color: var(--ess-text-muted); }
+
+/* three controls, one per line: they read top to bottom */
+.ess-cm-fields.ess-cm-bulk-fields {
+    grid-template-columns: 70px minmax(0, 1fr);
+    max-width: 440px;
+}
+
+.ess-cm-bulk-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
 }
 
 .ess-cm-dot {

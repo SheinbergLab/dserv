@@ -1052,27 +1052,135 @@ namespace eval ess::configs {
         set schema [schema_get [dict get $config system] \
                         [dict get $config protocol] [dict get $config variant]]
         $o string schema
-        if {$schema eq ""} {
-            $o null
-        } else {
-            $o map_open
-            $o string exact bool [dict get $schema exact]
-            $o string params map_open
-            dict for {pn info} [dict get $schema params] {
-                $o string $pn map_open
-                foreach f {default kind type live} {
-                    set v [expr {[dict exists $info $f] ? [dict get $info $f] : ""}]
-                    $o string $f string $v
-                }
-                $o map_close
-            }
-            $o map_close
-            $o map_close
-        }
+        schema_to_yajl $o $schema
         $o map_close
         set result [$o get]
         $o delete
         return $result
+    }
+
+    # Emit a schema_get result as a JSON value on yajl object $o:
+    # null, or {exact: bool, params: {name: {default, kind, type, live}}}
+    proc schema_to_yajl {o schema} {
+        if {$schema eq ""} {
+            $o null
+            return
+        }
+        $o map_open
+        $o string exact bool [dict get $schema exact]
+        $o string params map_open
+        dict for {pn info} [dict get $schema params] {
+            $o string $pn map_open
+            foreach f {default kind type live} {
+                $o string $f string [expr {[dict exists $info $f] ? [dict get $info $f] : ""}]
+            }
+            $o map_close
+        }
+        $o map_close
+        $o map_close
+    }
+
+    #=========================================================================
+    # Bulk: one param across several configs
+    #=========================================================================
+
+    # Several configs at once, for a bulk edit's preview, as JSON:
+    #   {configs: [{name, system, protocol, variant, params: {..}}],
+    #    schemas: {"sys/proto/variant": {exact, params: {..}} | null}}
+    # Unknown names are left out rather than failing the lot.
+    proc bulk_json {names args} {
+        set o [yajl create #auto]
+        $o map_open
+        $o string configs array_open
+        set schemas [dict create]
+        foreach n $names {
+            set config [get $n {*}$args]
+            if {$config eq ""} continue
+            $o map_open
+            foreach k {name system protocol variant} {
+                $o string $k string [dict get $config $k]
+            }
+            $o string params map_open
+            dict for {pk pv} [dict get $config params] { $o string $pk string $pv }
+            $o map_close
+            $o map_close
+            set key "[dict get $config system]/[dict get $config protocol]/[dict get $config variant]"
+            if {![dict exists $schemas $key]} {
+                dict set schemas $key [schema_get [dict get $config system] \
+                    [dict get $config protocol] [dict get $config variant]]
+            }
+        }
+        $o array_close
+        $o string schemas map_open
+        dict for {key schema} $schemas {
+            $o string $key
+            schema_to_yajl $o $schema
+        }
+        $o map_close
+        $o map_close
+        set result [$o get]
+        $o delete
+        return $result
+    }
+
+    # Store one param's value in several configs -- or, with -unset 1, stop
+    # storing it, so each loads at its variant's default. All or nothing:
+    # an unknown config name fails the whole call before anything changes.
+    # Returns the number of configs whose stored params actually changed.
+    #
+    # Usage: set_param_bulk {name ...} param value ?-unset 0|1? ?-project p?
+    proc set_param_bulk {names param value args} {
+        set unset 0
+        set get_args {}
+        foreach {k v} $args {
+            switch -- $k {
+                -unset   { set unset [string is true -strict $v] }
+                -project { lappend get_args -project $v }
+                default  { error "unknown option: $k" }
+            }
+        }
+        if {$param eq ""} { error "No param named" }
+        if {!$unset && $value eq ""} {
+            error "Empty value for $param: use -unset 1 to stop storing it"
+        }
+
+        set targets {}
+        foreach n $names {
+            set config [get $n {*}$get_args]
+            if {$config eq ""} { error "Config not found: $n" }
+            lappend targets $config
+        }
+
+        set changed 0
+        configdb transaction {
+            foreach config $targets {
+                set params [dict get $config params]
+                if {$unset} {
+                    if {![dict exists $params $param]} continue
+                    dict unset params $param
+                } else {
+                    if {[dict exists $params $param] &&
+                        [values_equal [dict get $params $param] $value]} continue
+                    dict set params $param $value
+                }
+                set json [dict_to_json $params]
+                set id [dict get $config id]
+                configdb eval {
+                    UPDATE configs SET params = :json,
+                    updated_at = strftime('%s','now') WHERE id = :id
+                }
+                incr changed
+            }
+        }
+        set what [expr {$unset ? "unset $param" : "set $param=$value"}]
+        log info "Bulk $what on $changed of [llength $targets] configs"
+
+        if {$changed} {
+            mark_modified
+            publish_configs
+            publish_current_modified
+        }
+        return $changed
     }
 
     # The loaded variant's args, as a dict, from ess/variant_info
