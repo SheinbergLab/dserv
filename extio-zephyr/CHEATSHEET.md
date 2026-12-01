@@ -47,6 +47,18 @@ cd ~/zephyrproject/zephyr
 git apply ~/src/dserv/extio-zephyr/patches/*.patch
 ```
 
+`git apply` is all-or-nothing: one patch that does not apply means NONE
+are applied. Check what a tree has (before a build you mean to publish):
+
+```sh
+cd ~/zephyrproject/zephyr && for p in ~/src/dserv/extio-zephyr/patches/*.patch; do git apply --reverse --check "$p" 2>/dev/null && echo "ok      $(basename $p)" || echo "MISSING $(basename $p)"; done
+```
+
+A new patch must be a `git diff` from the zephyr root (`a/drivers/...`
+paths). `ksz8081-retry-mdio` was a plain `diff -u` until 2026-11-30, which
+`git apply` cannot place -- so after a `west update` the command above
+silently applied none of the set.
+
 Current set: `enet-qos-rx-fixes` (OTA fatal-bus-error + RX timestamp race —
 without it OTA and PTP both regress), `ksz8081-retry-mdio`,
 `ptp-mgmt-ds-packing`, `ptp-transport-send-errno` (boot-log noise),

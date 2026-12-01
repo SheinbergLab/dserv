@@ -1,6 +1,8 @@
---- /tmp/ksz8081.orig.c	2026-07-26 01:35:49
-+++ drivers/ethernet/phy/phy_microchip_ksz8081.c	2026-07-26 01:35:50
-@@ -494,24 +494,52 @@
+diff --git a/drivers/ethernet/phy/phy_microchip_ksz8081.c b/drivers/ethernet/phy/phy_microchip_ksz8081.c
+index c1ac761d0a3..92119474120 100644
+--- a/drivers/ethernet/phy/phy_microchip_ksz8081.c
++++ b/drivers/ethernet/phy/phy_microchip_ksz8081.c
+@@ -494,24 +494,52 @@ static int phy_mc_ksz8081_reset(const struct device *dev)
  		return ret;
  	}
  
@@ -9,14 +11,6 @@
 -		ret = phy_mc_ksz8081_write(dev, MII_BMCR, MII_BMCR_RESET);
 -		if (ret < 0) {
 -			goto done;
--		}
--	}
--
--	/* PHY reset can be slower on some systems. So make sure PHY is up.*/
--	ret = phy_mc_ksz8081_phy_readiness_check(dev);
--	if (ret < 0) {
--		goto done;
--	}
 +	/* LOCAL PATCH -- retry the whole bring-up.
 +	 *
 +	 * Upstream runs reset -> readiness-check -> static-cfg exactly once, so a
@@ -43,19 +37,25 @@
 +				k_msleep(10);
 +				continue;
 +			}
-+		}
+ 		}
+-	}
  
--	/* After each reset we will apply the static cfg from DT */
--	ret = phy_mc_ksz8081_static_cfg(dev);
--	if (ret) {
+-	/* PHY reset can be slower on some systems. So make sure PHY is up.*/
+-	ret = phy_mc_ksz8081_phy_readiness_check(dev);
+-	if (ret < 0) {
 -		goto done;
+-	}
 +		/* PHY reset can be slower on some systems. So make sure PHY is up.*/
 +		ret = phy_mc_ksz8081_phy_readiness_check(dev);
 +		if (ret < 0) {
 +			k_msleep(10);
 +			continue;
 +		}
-+
+ 
+-	/* After each reset we will apply the static cfg from DT */
+-	ret = phy_mc_ksz8081_static_cfg(dev);
+-	if (ret) {
+-		goto done;
 +		/* After each reset we will apply the static cfg from DT */
 +		ret = phy_mc_ksz8081_static_cfg(dev);
 +		if (ret) {
