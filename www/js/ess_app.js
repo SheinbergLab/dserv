@@ -189,7 +189,7 @@ function requestInitialData() {
           juicer/backend juicer/target juicer/error juicer/ms_per_ml
           juicer/hand_ml settings/juicer/destination
           configs/list configs/tags configs/quick_picks configs/current
-          configs/remote_servers
+          configs/current_modified configs/remote_servers
           queues/list queues/state queues/items
           projects/list projects/active projects/active_detail
           ess/registry/url ess/registry/workgroup ess/registry/sync_status

@@ -220,6 +220,19 @@ namespace eval ess::configs {
                 key TEXT PRIMARY KEY,
                 value TEXT
             );
+
+            -- What each variant's params are (type, kind, live, default),
+            -- as ESS last published it on loading that variant. Lets a
+            -- config editor describe params of a system that is not
+            -- loaded. A cache: rebuilt on every load, safe to lose.
+            CREATE TABLE IF NOT EXISTS param_schemas (
+                system TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                variant TEXT NOT NULL,
+                params TEXT NOT NULL,
+                updated_at INTEGER DEFAULT (strftime('%s', 'now')),
+                PRIMARY KEY (system, protocol, variant)
+            );
         }
         
         if {[schema_version] == 0} {
@@ -601,8 +614,9 @@ namespace eval ess::configs {
             set config_id [configdb last_insert_rowid]
             log info "Created config: $name (id=$config_id) in project $project"
         }
-        
+
         publish_configs
+        publish_current_modified
         return $config_id
     }
     
@@ -741,18 +755,15 @@ namespace eval ess::configs {
             WHERE id = :config_id
         }
 
-        # Publish current config
-        dservSet configs/current [dict_to_json [dict create \
-            id   $config_id \
-            name $config_name \
-            project $project_name]]
+        # Clear loading state first: mark_current measures drift, which it
+        # declines to do mid-load
+        set loading 0
+        set pending_load_info ""
+
+        mark_current $config_id $config_name $project_name
 
         publish_configs
         log info "Config load complete: $config_name"
-
-        # Clear loading state
-        set loading 0
-        set pending_load_info ""
     }
 
     # Clear loading state on error (called if snapshot arrives without config source)
@@ -860,15 +871,283 @@ namespace eval ess::configs {
             WHERE id = :config_id
         }
 
-        dservSet configs/current [dict_to_json [dict create \
-            id   $config_id \
-            name [dict get $config name] \
-            project [dict get $config project_name]]]
+        set loading 0
+        mark_current $config_id [dict get $config name] \
+            [dict get $config project_name]
 
         publish_configs
-        set loading 0
 
         return $result
+    }
+
+    #=========================================================================
+    # The current config, and whether the setup has drifted from it
+    #
+    # A config is a starting point; an operator then tunes -- a live param
+    # most of all, since that is what live params are for. Those changes
+    # used to die with the session: nothing said the setup no longer
+    # matched its config, and nothing in the UI could write them back.
+    #
+    # Drift is judged per param against what loading the config PRODUCED:
+    #   - a param the config stores is compared to the stored value, so an
+    #     Edit of the loaded config shows up as drift too;
+    #   - a param the config does NOT store (a live param added to the
+    #     protocol after the config was saved, typically) is compared to its
+    #     value right after the load, i.e. the variant's default.
+    # The names that differ are published to configs/current_modified.
+    #=========================================================================
+
+    variable current_id ""          ;# id of the config the setup came from
+    variable current_baseline {}    ;# ess/params right after it loaded
+
+    proc mark_current {config_id name project_name} {
+        variable current_id
+        variable current_baseline
+
+        set current_id $config_id
+        set current_baseline {}
+        catch { set current_baseline [dservGet ess/params] }
+
+        dservSet configs/current [dict_to_json [dict create \
+            id      $config_id \
+            name    $name \
+            project $project_name]]
+        publish_current_modified
+    }
+
+    proc clear_current {} {
+        variable current_id
+        variable current_baseline
+        set current_id ""
+        set current_baseline {}
+        dservSet configs/current {}
+        dservSet configs/current_modified {}
+    }
+
+    # Two param values as the same setting: 8 and 8.0 agree, and so do two
+    # lists whose elements agree (a JSON round trip may reformat either).
+    proc values_equal {a b} {
+        if {$a eq $b} { return 1 }
+        if {[string is double -strict $a] && [string is double -strict $b]} {
+            return [expr {double($a) == double($b)}]
+        }
+        if {[catch {llength $a} na] || [catch {llength $b} nb]} { return 0 }
+        if {$na != $nb || $na < 2} { return 0 }
+        foreach x $a y $b {
+            if {![values_equal $x $y]} { return 0 }
+        }
+        return 1
+    }
+
+    # Names of the params whose current value differs from the current config.
+    proc current_modified {} {
+        variable current_id
+        variable current_baseline
+
+        if {$current_id eq ""} { return {} }
+        set config [get $current_id]
+        if {$config eq ""} { return {} }
+        set stored [dict get $config params]
+
+        set now {}
+        catch { set now [dservGet ess/params] }
+
+        set changed {}
+        dict for {k v} $now {
+            if {[dict exists $stored $k]} {
+                set ref [dict get $stored $k]
+            } elseif {[dict exists $current_baseline $k]} {
+                set ref [dict get $current_baseline $k]
+            } else {
+                continue
+            }
+            if {![values_equal $v $ref]} { lappend changed $k }
+        }
+        return [lsort $changed]
+    }
+
+    proc publish_current_modified {} {
+        variable loading
+        # mid-load, ess/params churns through defaults on its way to the
+        # config's values; load_complete/load_sync publish once it settles
+        if {$loading} return
+        set changed {}
+        catch { set changed [current_modified] }
+        dservSet configs/current_modified [tags_to_json $changed]
+    }
+
+    #=========================================================================
+    # Param schemas: what a variant's params are, cached from ESS
+    #=========================================================================
+
+    # Store an ess/param_schema value (see ::ess::param_schema)
+    proc schema_store {schema} {
+        if {[catch {
+            set system   [dict get $schema system]
+            set protocol [dict get $schema protocol]
+            set variant  [dict get $schema variant]
+            set params   [dict get $schema params]
+        }]} {
+            return 0
+        }
+        if {$system eq "" || $protocol eq "" || $variant eq ""} { return 0 }
+        configdb eval {
+            INSERT OR REPLACE INTO param_schemas
+                (system, protocol, variant, params, updated_at)
+            VALUES (:system, :protocol, :variant, :params, strftime('%s', 'now'))
+        }
+        return 1
+    }
+
+    # The cached schema for a variant: {exact 1 params ...}. A variant never
+    # loaded here borrows a sibling's (same protocol, so the same params,
+    # types and live flags -- only the defaults may differ), marked exact 0.
+    # "" when the protocol has never been loaded on this rig.
+    proc schema_get {system protocol variant} {
+        set params [configdb onecolumn {
+            SELECT params FROM param_schemas
+            WHERE system = :system AND protocol = :protocol AND variant = :variant
+        }]
+        if {$params ne ""} {
+            return [dict create exact 1 params $params]
+        }
+        set params [configdb onecolumn {
+            SELECT params FROM param_schemas
+            WHERE system = :system AND protocol = :protocol
+            ORDER BY updated_at DESC LIMIT 1
+        }]
+        if {$params ne ""} {
+            return [dict create exact 0 params $params]
+        }
+        return ""
+    }
+
+    # One config, everything a config editor needs, as JSON. All values go
+    # out as strings: the schema says what type a param is.
+    #   {id, name, project, description, subject, file_template, system,
+    #    protocol, variant, use_count, last_used_at, updated_at,
+    #    tags: [..], params: {..}, variant_args: {..},
+    #    schema: null | {exact: bool, params: {name: {default, kind, type, live}}}}
+    proc detail_json {name_or_id args} {
+        set config [get $name_or_id {*}$args]
+        if {$config eq ""} {
+            error "Config not found: $name_or_id"
+        }
+        set o [yajl create #auto]
+        $o map_open
+        foreach k {id name project_name description subject file_template
+                   system protocol variant use_count last_used_at
+                   created_by created_at updated_at} {
+            set key [expr {$k eq "project_name" ? "project" : $k}]
+            $o string $key string [dict get $config $k]
+        }
+        $o string tags array_open
+        foreach t [dict get $config tags] { $o string $t }
+        $o array_close
+        foreach k {params variant_args} {
+            $o string $k map_open
+            dict for {pk pv} [dict get $config $k] { $o string $pk string $pv }
+            $o map_close
+        }
+        set schema [schema_get [dict get $config system] \
+                        [dict get $config protocol] [dict get $config variant]]
+        $o string schema
+        if {$schema eq ""} {
+            $o null
+        } else {
+            $o map_open
+            $o string exact bool [dict get $schema exact]
+            $o string params map_open
+            dict for {pn info} [dict get $schema params] {
+                $o string $pn map_open
+                foreach f {default kind type live} {
+                    set v [expr {[dict exists $info $f] ? [dict get $info $f] : ""}]
+                    $o string $f string $v
+                }
+                $o map_close
+            }
+            $o map_close
+            $o map_close
+        }
+        $o map_close
+        set result [$o get]
+        $o delete
+        return $result
+    }
+
+    # The loaded variant's args, as a dict, from ess/variant_info
+    proc current_variant_args {} {
+        set variant_args {}
+        set variant_info ""
+        catch { set variant_info [dservGet ess/variant_info] }
+        if {$variant_info ne "" &&
+            [dict exists $variant_info loader_arg_names] &&
+            [dict exists $variant_info loader_args]} {
+            foreach n [dict get $variant_info loader_arg_names] \
+                    v [dict get $variant_info loader_args] {
+                dict set variant_args $n $v
+            }
+        }
+        return $variant_args
+    }
+
+    # Write the running setup's params and variant args into an existing
+    # config, leaving its name, description, subject, tags and file
+    # template alone (save_current, given an existing name, blanks those).
+    # The config must be for the system/protocol/variant that is loaded:
+    # another variant's params would not mean the same thing.
+    #
+    # Usage: update_from_current name ?-project proj?
+    proc update_from_current {name_or_id args} {
+        set project ""
+        foreach {k v} $args {
+            switch -- $k {
+                -project { set project $v }
+                default  { error "unknown option: $k" }
+            }
+        }
+
+        set config [get $name_or_id -project $project]
+        if {$config eq ""} {
+            error "Config not found: $name_or_id"
+        }
+
+        set system   [dservGet ess/system]
+        set protocol [dservGet ess/protocol]
+        set variant  [dservGet ess/variant]
+        if {$system eq ""} {
+            error "No system loaded - nothing to update from"
+        }
+        set want [join [list [dict get $config system] \
+                             [dict get $config protocol] \
+                             [dict get $config variant]] /]
+        set have "$system/$protocol/$variant"
+        if {$want ne $have} {
+            error "Config [dict get $config name] is for $want, but $have is loaded"
+        }
+
+        set params [dservGet ess/params]
+        if {$params eq ""} { set params {} }
+        set params_json       [dict_to_json $params]
+        set variant_args_json [dict_to_json [current_variant_args]]
+
+        set config_id [dict get $config id]
+        configdb eval {
+            UPDATE configs SET
+                params       = :params_json,
+                variant_args = :variant_args_json,
+                updated_at   = strftime('%s', 'now')
+            WHERE id = :config_id
+        }
+        log info "Updated config from current settings: [dict get $config name]"
+
+        # the setup now IS this config
+        mark_current $config_id [dict get $config name] \
+            [dict get $config project_name]
+
+        mark_modified
+        publish_configs
+        return $config_id
     }
     
     # The subject a datafile for this config is named after. Called AFTER the
@@ -1154,8 +1433,18 @@ namespace eval ess::configs {
                 }
             }
         }
-	mark_modified        
+	mark_modified
         publish_configs
+        # renaming the loaded config renames it in the status bar too
+        variable current_id
+        if {$current_id eq $config_id && [dict exists $update_args -name]} {
+            dservSet configs/current [dict_to_json [dict create \
+                id      $config_id \
+                name    [dict get $update_args -name] \
+                project [dict get $config project_name]]]
+        }
+        # an Edit of the loaded config moves the mark it is measured against
+        publish_current_modified
         return $config_id
     }
     

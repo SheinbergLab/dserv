@@ -252,11 +252,26 @@ proc on_ess_snapshot_change {dpoint_name value} {
     }
     # Manual load (not from config) - clear current config
     ess::configs::load_clear
-    dservSet configs/current {}
+    ess::configs::clear_current
 }
 
 dservAddExactMatch ess/snapshot
 dpointSetScript ess/snapshot on_ess_snapshot_change
+
+# every param change re-judges whether the setup still matches its config
+proc on_ess_params_change {dpoint_name value} {
+    ess::configs::publish_current_modified
+}
+dservAddExactMatch ess/params
+dpointSetScript ess/params on_ess_params_change
+
+# every variant load describes its params; keep that per variant so the
+# config manager can show types and defaults for systems not loaded
+proc on_ess_param_schema_change {dpoint_name value} {
+    catch { ess::configs::schema_store $value }
+}
+dservAddExactMatch ess/param_schema
+dpointSetScript ess/param_schema on_ess_param_schema_change
 
 #=========================================================================
 # Project Commands
@@ -337,6 +352,20 @@ proc config_clone {source new_name args} {
 # Usage: config_update "name" -description "text" -file_template "..."
 proc config_update {name_or_id args} {
     ess::configs::update $name_or_id {*}$args
+}
+
+# Write the running setup's params and variant args into an existing config
+# (keeps its name, description, subject, tags and file template). Refused
+# unless the config's system/protocol/variant is the one loaded.
+# Usage: config_update_from_current "name" ?-project "proj"?
+proc config_update_from_current {name_or_id args} {
+    ess::configs::update_from_current $name_or_id {*}$args
+}
+
+# One config plus its variant's cached param schema, as JSON (config manager)
+# Usage: config_detail_json "name" ?-project "proj"?
+proc config_detail_json {name_or_id args} {
+    ess::configs::detail_json $name_or_id {*}$args
 }
 
 # Archive (soft delete) - fails if config is in any queue

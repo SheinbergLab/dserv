@@ -124,6 +124,7 @@ class ESSControl {
             archivedConfigs: [],
             configTags: [],
             currentConfig: null,  // {id, name} or null
+            currentConfigModified: [],  // param names that differ from currentConfig
             configSearch: '',
             configTagFilter: '',
             showingTrash: false,
@@ -335,8 +336,10 @@ class ESSControl {
                         <!-- Search Row -->
                         <div class="ess-config-search-row">
                             <button id="ess-config-trash-back" class="ess-config-trash-back" style="display: none;">← Back</button>
-                            <input type="text" id="ess-config-search" class="ess-config-search" 
+                            <input type="text" id="ess-config-search" class="ess-config-search"
                                    placeholder="Search configs...">
+                            <button id="ess-config-manager-btn" class="ess-config-menu-btn" type="button"
+                                    title="Config manager: edit, compare with current, all configs">⚙</button>
                             <div class="ess-config-menu-wrapper">
                                 <button id="ess-config-menu-btn" class="ess-config-menu-btn" title="Config actions">⋮</button>
                                 <div class="ess-config-menu" id="ess-config-menu">
@@ -526,7 +529,10 @@ class ESSControl {
                 <div class="ess-control-section ess-config-status">
                     <span class="ess-config-status-label">Config:</span>
                     <span class="ess-config-status-name" id="ess-config-status-name">(unsaved)</span>
+                    <span class="ess-config-status-modified" id="ess-config-status-modified" style="display: none;">modified</span>
                     <div class="ess-config-status-spacer"></div>
+                    <button id="ess-btn-config-update" class="ess-mini-btn save" style="display: none;"
+                            title="Save the current params into this config">Update</button>
                     <button id="ess-btn-config-new" class="ess-mini-btn save">New</button>
                     <button id="ess-btn-config-save-edit" class="ess-mini-btn save" style="display: none;">Save</button>
                     <button id="ess-btn-config-cancel-edit" class="ess-mini-btn" style="display: none;">Cancel</button>
@@ -613,6 +619,8 @@ class ESSControl {
             
             // Config status bar
             configStatusName: this.container.querySelector('#ess-config-status-name'),
+            configStatusModified: this.container.querySelector('#ess-config-status-modified'),
+            btnConfigUpdate: this.container.querySelector('#ess-btn-config-update'),
             btnConfigNew: this.container.querySelector('#ess-btn-config-new'),
             btnConfigSaveEdit: this.container.querySelector('#ess-btn-config-save-edit'),
             btnConfigCancelEdit: this.container.querySelector('#ess-btn-config-cancel-edit'),
@@ -799,6 +807,10 @@ class ESSControl {
             this.renderConfigList();
         });
         
+        // Config manager (the wide dialog)
+        this.container.querySelector('#ess-config-manager-btn')
+            ?.addEventListener('click', () => this.openConfigManager());
+
         // Config menu button
         this.elements.configMenuBtn.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -830,7 +842,13 @@ class ESSControl {
         
         // Config New button - opens edit view in create mode
         this.elements.btnConfigNew.addEventListener('click', () => this.startCreateConfig());
-        
+
+        // Config Update button - write the drifted params back into the loaded config
+        this.elements.btnConfigUpdate.addEventListener('click', () => {
+            const name = this.state.currentConfig?.name;
+            if (name) this.updateConfigFromCurrent(name);
+        });
+
         // Config Save/Cancel buttons in status bar (for edit mode)
         this.elements.btnConfigSaveEdit.addEventListener('click', () => this.saveEdit());
         this.elements.btnConfigCancelEdit.addEventListener('click', () => this.cancelEdit());
@@ -1250,6 +1268,18 @@ class ESSControl {
         
         this.dpManager.subscribe('configs/current', (data) => {
             this.updateCurrentConfig(data.value);
+        });
+
+        this.dpManager.subscribe('configs/current_modified', (data) => {
+            let names = [];
+            try {
+                const v = typeof data.value === 'string' && data.value
+                    ? JSON.parse(data.value) : data.value;
+                if (Array.isArray(v)) names = v;
+            } catch (e) { /* empty or malformed: not modified */ }
+            this.state.currentConfigModified = names;
+            this.updateConfigStatusBar();
+            this._configManager?.refresh();
         });
         
         // Mesh peers subscription (published by dserv-agent)
@@ -1830,6 +1860,7 @@ updateConfigRunButtons() {
             const params = TclParser.parseParamSettings(data);
             this.state.params = params;
             this._renderParamPanels();
+            this._configManager?.refreshStructure();
 
         } catch (e) {
             console.error('Failed to parse params:', e);
@@ -2238,6 +2269,8 @@ updateConfigRunButtons() {
                 });
             }
         }
+        // the config manager's "current" column follows too
+        this._configManager?.refresh();
     }
     
     /**
@@ -3121,6 +3154,18 @@ updateConfigRunButtons() {
     // SECTION 6: CONFIGS TAB - Configuration Management
     // =========================================================================
     
+    /**
+     * The config manager dialog (ConfigManagerModal.js), on `name` if given.
+     */
+    openConfigManager(name = null) {
+        if (typeof ConfigManagerModal !== 'function') {
+            this.emit('log', { message: 'Config manager not available (ConfigManagerModal.js not loaded)', level: 'error' });
+            return;
+        }
+        if (!this._configManager) this._configManager = new ConfigManagerModal(this);
+        this._configManager.open(name);
+    }
+
     updateConfigList(data) {
         try {
             const configs = typeof data === 'string' ? JSON.parse(data) : data;
@@ -3128,6 +3173,7 @@ updateConfigRunButtons() {
             if (!this.state.showingTrash) {
                 this.renderConfigList();
             }
+            this._configManager?.refresh();
         } catch (e) {
             console.error('Failed to parse config list:', e);
             this.state.configs = [];
@@ -3164,7 +3210,9 @@ updateConfigRunButtons() {
         // Show/hide back button and menu button
         this.elements.configTrashBack.style.display = this.state.showingTrash ? '' : 'none';
         this.elements.configMenuBtn.parentElement.style.display = this.state.showingTrash ? 'none' : '';
-        
+        const cmBtn = this.container.querySelector('#ess-config-manager-btn');
+        if (cmBtn) cmBtn.style.display = this.state.showingTrash ? 'none' : '';
+
         // Update search placeholder
         this.elements.configSearch.placeholder = this.state.showingTrash 
             ? 'Search trash...' 
@@ -3190,6 +3238,7 @@ updateConfigRunButtons() {
             this.state.currentConfig = current;
             this.updateConfigStatusBar();
             this.renderConfigList(); // Re-render to highlight active
+            this._configManager?.refresh();
         } catch (e) {
             this.state.currentConfig = null;
             this.updateConfigStatusBar();
@@ -3389,7 +3438,8 @@ updateConfigRunButtons() {
            list.innerHTML = configs.map(cfg => {
                 const isActive = this.state.currentConfig?.name === cfg.name;
                 return `
-                    <div class="ess-config-item ${isActive ? 'active' : ''}" data-name="${this.escapeAttr(cfg.name)}">
+                    <div class="ess-config-item ${isActive ? 'active' : ''}" data-name="${this.escapeAttr(cfg.name)}"
+                         data-path="${this.escapeAttr(`${cfg.system || ''}/${cfg.protocol || ''}/${cfg.variant || ''}`)}">
                         <div class="ess-config-item-name-row">
                             <span class="ess-config-item-name">${this.escapeHtml(cfg.name)}</span>
                             <div class="ess-config-item-actions">
@@ -3397,6 +3447,8 @@ updateConfigRunButtons() {
                                 <div class="ess-config-item-menu">
                                     <button class="ess-config-menu-action" data-action="view">View Details</button>
                                     <button class="ess-config-menu-action" data-action="edit">Edit</button>
+                                    <!-- enabled on menu open, only if this config's system/protocol/variant is loaded -->
+                                    <button class="ess-config-menu-action" data-action="update-current">Update from Current</button>
                                     <button class="ess-config-menu-action" data-action="clone">Clone</button>
                                     <button class="ess-config-menu-action" data-action="export">Export...</button>
                                     <div class="ess-config-menu-divider"></div>
@@ -3452,6 +3504,18 @@ updateConfigRunButtons() {
                     const wasOpen = menu.classList.contains('open');
                     this.closeAllConfigMenus();
                     if (!wasOpen) {
+                        // what is loaded may have changed since the list rendered
+                        const upd = menu.querySelector('[data-action="update-current"]');
+                        if (upd) {
+                            const loaded = this.state.currentSystem
+                                ? `${this.state.currentSystem}/${this.state.currentProtocol}/${this.state.currentVariant}`
+                                : '';
+                            const ok = loaded !== '' && item.dataset.path === loaded;
+                            upd.disabled = !ok;
+                            upd.title = ok
+                                ? 'Store the current params and variant settings in this config'
+                                : `Load ${item.dataset.path} first`;
+                        }
                         menu.classList.add('open');
                         this.positionConfigMenu(menuBtn, menu);
                     }
@@ -3466,13 +3530,16 @@ updateConfigRunButtons() {
                         
                         switch (action) {
                             case 'view':
-                                this.viewConfig(name);
+                            case 'edit':
+                                // both open the manager on this config; the
+                                // inline edit view remains for New only
+                                this.openConfigManager(name);
                                 break;
                             case 'clone':
                                 this.cloneConfig(name);
                                 break;
-                            case 'edit':
-                                this.editConfig(name);
+                            case 'update-current':
+                                this.updateConfigFromCurrent(name);
                                 break;
                             case 'export':
                                 this.showExportDialog(name);
@@ -3561,6 +3628,44 @@ updateConfigRunButtons() {
             this.elements.configStatusName.textContent = '(unsaved)';
             this.elements.configStatusName.classList.remove('active');
         }
+
+        // Drift from the loaded config: a marker naming the params, and an
+        // Update button to keep them. Hidden while the edit view owns the bar.
+        const modified = (current && current.name) ? (this.state.currentConfigModified || []) : [];
+        const editing = this.elements.configEditView?.style.display === 'block';
+        const show = modified.length > 0;
+        if (this.elements.configStatusModified) {
+            this.elements.configStatusModified.style.display = show ? '' : 'none';
+            this.elements.configStatusModified.title = show
+                ? `Changed since this config was loaded: ${modified.join(', ')}` : '';
+        }
+        if (this.elements.btnConfigUpdate) {
+            this.elements.btnConfigUpdate.style.display = (show && !editing) ? '' : 'none';
+        }
+    }
+
+    /**
+     * Write the running setup's params (and variant args) into an existing
+     * config. The backend refuses unless that config's system/protocol/
+     * variant is the one loaded.
+     */
+    async updateConfigFromCurrent(name) {
+        const isCurrent = this.state.currentConfig?.name === name;
+        const modified = isCurrent ? (this.state.currentConfigModified || []) : [];
+        const detail = modified.length
+            ? `\n\nChanged: ${modified.join(', ')}`
+            : '';
+        if (!confirm(`Replace the params and variant settings stored in "${name}" with the current ones?${detail}`)) {
+            return;
+        }
+        try {
+            this.emit('log', { message: `Updating config from current settings: ${name}...`, level: 'info' });
+            await this.sendConfigCommandAsync(`config_update_from_current {${name}}`);
+            this.emit('log', { message: `Updated config: ${name}`, level: 'info' });
+            this.refreshConfigList();
+        } catch (e) {
+            this.emit('log', { message: `Failed to update config: ${e.message}`, level: 'error' });
+        }
     }
     
     async loadConfig(name) {
@@ -3611,7 +3716,7 @@ updateConfigRunButtons() {
         // Convert param objects to just values
         const paramsDict = {};
         for (const [name, info] of Object.entries(currentParams)) {
-            paramsDict[name] = info.value || '';
+            paramsDict[name] = info.value ?? '';
         }
         
         // Get variant_args from variant_info
@@ -3910,6 +4015,7 @@ updateConfigRunButtons() {
         this.elements.btnConfigNew.style.display = 'none';
         this.elements.btnConfigSaveEdit.style.display = '';
         this.elements.btnConfigCancelEdit.style.display = '';
+        this.updateConfigStatusBar();
     }
     
     hideEditView() {
@@ -3922,6 +4028,7 @@ updateConfigRunButtons() {
         this.elements.btnConfigNew.style.display = '';
         this.elements.btnConfigSaveEdit.style.display = 'none';
         this.elements.btnConfigCancelEdit.style.display = 'none';
+        this.updateConfigStatusBar();
     }
     
     populateEditForm() {
@@ -3975,10 +4082,11 @@ updateConfigRunButtons() {
         }
         
         // Params
-        const params = form.params;
-        if (params && Object.keys(params).length > 0) {
+        const params = form.params || {};
+        const meta = this._editParamMeta(config, params);
+        if (Object.keys(params).length > 0 || (meta && meta.unstored.length > 0)) {
             this.elements.editParamsSection.style.display = 'block';
-            this.renderEditKeyValues(this.elements.editParams, params, 'params');
+            this.renderEditKeyValues(this.elements.editParams, params, 'params', meta);
         } else {
             this.elements.editParamsSection.style.display = 'none';
         }
@@ -4083,12 +4191,56 @@ updateConfigRunButtons() {
         }
     }
     
-    renderEditKeyValues(container, obj, prefix) {
+    /**
+     * What the loaded system knows about a config's params -- only when the
+     * config is for the system/protocol that is loaded, since params are
+     * declared there. Returns null otherwise.
+     *   live:     names declared with add_live_param
+     *   unstored: params the system declares that the config does not store
+     *             (a live param added after the config was saved, usually);
+     *             they load at the variant's default until given a value
+     *   stale:    params the config stores that the system no longer declares
+     */
+    _editParamMeta(config, params) {
+        const loaded = this.state.params || {};
+        if (!config || !this.state.currentSystem ||
+            config.system !== this.state.currentSystem ||
+            config.protocol !== this.state.currentProtocol ||
+            Object.keys(loaded).length === 0) {
+            return null;
+        }
+        const live = new Set(Object.keys(loaded).filter(n => loaded[n].live));
+        const unstored = Object.keys(loaded).filter(n => !(n in params)).sort();
+        const stale = new Set(Object.keys(params).filter(n => !(n in loaded)));
+        return { live, unstored, stale, current: loaded };
+    }
+
+    renderEditKeyValues(container, obj, prefix, meta = null) {
         const variantOptions = this.state.editVariantOptions || {};
         const viewMode = this.state.viewMode;
         const disabledAttr = viewMode ? 'disabled' : '';
-        
-        container.innerHTML = Object.entries(obj).map(([key, value]) => {
+
+        // params the config does not store get a row too, left empty: an
+        // empty row stays unstored, a filled one is saved with the config
+        const entries = Object.entries(obj);
+        if (meta) meta.unstored.forEach(n => entries.push([n, '']));
+
+        const badges = (key) => {
+            if (!meta) return '';
+            let b = '';
+            if (meta.live.has(key)) {
+                b += '<span class="ess-edit-kv-badge live" title="Live param: can be changed while recording">live</span>';
+            }
+            if (meta.stale.has(key)) {
+                b += '<span class="ess-edit-kv-badge stale" title="Not declared by the loaded protocol; ignored on load">unused</span>';
+            }
+            if (meta.unstored.includes(key)) {
+                b += '<span class="ess-edit-kv-badge unstored" title="Not stored in this config: loads at the variant default (shown greyed). Enter a value to store one.">unset</span>';
+            }
+            return b;
+        };
+
+        container.innerHTML = entries.map(([key, value]) => {
             const options = (prefix === 'variant_args') ? variantOptions[key] : null;
             
             if (options && Array.isArray(options) && options.length > 0) {
@@ -4115,11 +4267,15 @@ updateConfigRunButtons() {
                 `;
             } else {
                 // Render text input (for params or variant_args without options)
+                const unstored = !!meta && meta.unstored.includes(key);
+                const placeholder = unstored && meta.current[key]
+                    ? `placeholder="${this.escapeAttr(String(meta.current[key].value ?? ''))}"` : '';
                 return `
-                    <div class="ess-edit-kv-row">
-                        <label class="ess-edit-kv-label">${this.escapeHtml(key)}</label>
-                        <input type="text" class="ess-edit-kv-input" 
+                    <div class="ess-edit-kv-row${unstored ? ' unstored' : ''}">
+                        <label class="ess-edit-kv-label" title="${this.escapeAttr(key)}">${this.escapeHtml(key)}</label>${badges(key)}
+                        <input type="text" class="ess-edit-kv-input"
                                data-prefix="${prefix}" data-key="${this.escapeAttr(key)}"
+                               ${unstored ? 'data-unstored="1"' : ''} ${placeholder}
                                value="${this.escapeAttr(String(value))}" ${disabledAttr}>
                     </div>
                 `;
@@ -4157,6 +4313,8 @@ updateConfigRunButtons() {
         const newParams = {};
         this.elements.editParams.querySelectorAll('.ess-edit-kv-input, .ess-edit-kv-select').forEach(el => {
             if (el.dataset.prefix === 'params') {
+                // a param the config never stored stays that way unless given a value
+                if (el.dataset.unstored === '1' && el.value.trim() === '') return;
                 newParams[el.dataset.key] = el.value;
             }
         });
@@ -4237,14 +4395,21 @@ updateConfigRunButtons() {
             updateArgs.push(`-tags {${newTags.join(' ')}}`);
         }
         
+        // Variant args and params compare as strings: the stored JSON carries
+        // numbers, the form strings, and 0.6 vs "0.6" is not a change
+        const asStrings = (o) => {
+            const d = typeof o === 'string' ? TclParser.parseDict(o) : (o || {});
+            return Object.fromEntries(Object.entries(d).map(([k, v]) => [k, String(v)]));
+        };
+
         // Variant args - compare
-        if (JSON.stringify(newVariantArgs) !== JSON.stringify(original.variant_args || {})) {
+        if (JSON.stringify(newVariantArgs) !== JSON.stringify(asStrings(original.variant_args))) {
             const vargsStr = Object.entries(newVariantArgs).map(([k, v]) => `${k} {${v}}`).join(' ');
             updateArgs.push(`-variant_args {${vargsStr}}`);
         }
         
         // Params - compare
-        if (JSON.stringify(newParams) !== JSON.stringify(original.params || {})) {
+        if (JSON.stringify(newParams) !== JSON.stringify(asStrings(original.params))) {
             const paramsStr = Object.entries(newParams).map(([k, v]) => `${k} {${v}}`).join(' ');
             updateArgs.push(`-params {${paramsStr}}`);
         }
@@ -4630,7 +4795,7 @@ updateConfigRunButtons() {
             'ess/param', 'ess/params', 'ess/datafile',
             'ess/obs_id', 'ess/obs_total', 'ess/in_obs',
             'ess/obs_schedule', 'ess/obs_schedule_stats',
-            'configs/list', 'configs/tags', 'configs/current',
+            'configs/list', 'configs/tags', 'configs/current', 'configs/current_modified',
             'queues/list', 'queues/state', 'queues/items',
 	    'projects/active', 'projects/active_detail'	    
         ];

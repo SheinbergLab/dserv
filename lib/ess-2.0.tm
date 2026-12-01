@@ -1134,6 +1134,12 @@ oo::class create System {
         }
     }
 
+    # the values params were declared with (add_param/add_live_param),
+    # untouched by protocol defaults, variants, configs or operators
+    method get_default_param_vals {} {
+        return $_default_param_vals
+    }
+
     method add_param { pname val type ptype } {
         set t [dict get $::ess::param_types [string toupper $type]]
         dict set _params $pname [list $val $t $ptype 0]
@@ -4786,7 +4792,7 @@ namespace eval ess {
         set_variants get_variants set_variant get_variant add_variant
         reset_variant_args set_variant_args get_variant_args
         get_variable get_variables set_variable set_parameters set_default_param_vals
-        protocol_init protocol_deinit final_init
+        get_default_param_vals protocol_init protocol_deinit final_init
     }
     
     # Complete list of ESS event types (from evt_info in ess-2.0.tm)
@@ -7345,6 +7351,56 @@ namespace eval ess {
         }
     }
 
+    # What a variant's params ARE when nothing else has touched them: the
+    # declared value, then the protocol's params_defaults, then the
+    # variant's own `params` -- the same layers, in the same order, that
+    # variant_init_body applies. Computed rather than read back, because a
+    # variant RELOAD keeps whatever the operator set, so the live values
+    # after a load are not the defaults.
+    proc variant_param_defaults {s system protocol variant} {
+        set d [$s get_default_param_vals]
+        set pd ${system}::${protocol}::params_defaults
+        if {[info exists $pd]} {
+            foreach {k v} [set $pd] { dict set d $k [lindex $v 0] }
+        }
+        set variants [$s get_variants]
+        if {[dict exists $variants $variant params]} {
+            foreach {k v} [dict get $variants $variant params] {
+                dict set d $k [lindex $v 0]
+            }
+        }
+        return $d
+    }
+
+    # The loaded variant's params described for clients that have not got
+    # it loaded -- the configs subprocess caches this per variant, so a
+    # config editor can show types, choices and defaults for any config.
+    #   system/protocol/variant  whose params these are
+    #   params  name -> {default D kind K type T live L}
+    #     kind: time | variable | stim | ...   (the param category)
+    #     type: int | float | bool | string ..., or a choice list
+    proc param_schema {s system protocol variant} {
+        variable param_types
+        set kinds [dict create]
+        dict for {k v} $param_types { dict set kinds $v [string tolower $k] }
+
+        set defaults [variant_param_defaults $s $system $protocol $variant]
+        set params [dict create]
+        dict for {name entry} [$s get_params] {
+            set cat [lindex $entry 1]
+            set kind [expr {[dict exists $kinds $cat] ? [dict get $kinds $cat] : $cat}]
+            set default [expr {[dict exists $defaults $name] ?
+                               [dict get $defaults $name] : [lindex $entry 0]}]
+            dict set params $name [dict create \
+                default $default \
+                kind    $kind \
+                type    [lindex $entry 2] \
+                live    [expr {[llength $entry] >= 4 ? [lindex $entry 3] : 0}]]
+        }
+        return [dict create system $system protocol $protocol \
+                    variant $variant params $params]
+    }
+
     proc variant_init_body {s system protocol variant} {
         variable current
 
@@ -7422,6 +7478,7 @@ namespace eval ess {
         }
         
         dservSet ess/param_settings [ess::get_params]
+        catch { dservSet ess/param_schema [param_schema $s $system $protocol $variant] }
 
         # update obs counts with trial information
         if {$trial_count > 0} {
