@@ -1849,16 +1849,28 @@ body.ess-app {
 }
 
 /* the selection's own bar, under the list */
+/* two lines: the 230px side column can't fit count and both buttons on one */
 .ess-cm-bulkbar {
     display: flex;
-    align-items: center;
-    gap: 8px;
+    flex-direction: column;
+    gap: 6px;
     padding-top: 8px;
     border-top: 1px solid var(--ess-border);
     font-size: 11px;
     color: var(--ess-text-secondary);
 }
+.ess-cm-bulkbar-head { display: flex; align-items: center; }
 .ess-cm-bulkbar-count { flex: 1; }
+.ess-cm-bulkbar-btns { display: flex; gap: 6px; }
+.ess-cm-bulkbar-btns .ess-modal-btn {
+    flex: 1;
+    padding: 5px 8px;
+    font-size: 11px;
+}
+.ess-cm-bulkbar-btns .ess-modal-btn:disabled { opacity: 0.45; cursor: default; }
+
+/* a label never wraps: a two-line button reads as a different control */
+.ess-config-manager .ess-modal-btn { white-space: nowrap; }
 
 /* bulk preview: config | variant | stored now | after | note */
 .ess-cm-brow {
@@ -1880,6 +1892,83 @@ body.ess-app {
 .ess-cm-brow.nochange { opacity: 0.55; }
 .ess-cm-after { color: var(--ess-accent); }
 .ess-cm-muted { color: var(--ess-text-muted); }
+
+.ess-cm-diffonly {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 10px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: 0;
+    cursor: pointer;
+}
+.ess-cm-diffonly input { margin: 0; accent-color: var(--ess-accent); }
+
+/* compare: a param column, one column per config, then current */
+.ess-cm-compare-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+    font-size: 11px;
+    color: var(--ess-text-secondary);
+}
+.ess-cm-compare-toolbar label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.ess-cm-compare-toolbar input { margin: 0; accent-color: var(--ess-accent); }
+
+.ess-cm-compare {
+    overflow-x: auto;
+    scrollbar-color: var(--ess-border) transparent;
+    color-scheme: dark;
+}
+
+.ess-cm-crow {
+    display: grid;
+    align-items: center;
+    gap: 10px;
+    padding: 3px 4px;
+    font-size: 11px;
+    border-bottom: 1px solid var(--ess-border);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.ess-cm-crow > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.ess-cm-crow.ess-cm-phead { font-family: inherit; }
+.ess-cm-crow.differs .ess-cm-pname { color: var(--ess-warning); }
+.ess-cm-csection {
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+    color: var(--ess-text-muted);
+    padding-top: 10px;
+    border-bottom: none;
+}
+.ess-cm-odd { color: var(--ess-accent); }
+.ess-cm-cur { color: var(--ess-text-secondary); border-left: 1px solid var(--ess-border); padding-left: 8px; }
+
+.ess-cm-colhead {
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    font-weight: 600;
+    color: var(--ess-text-primary);
+    cursor: pointer;
+    text-transform: none;
+    letter-spacing: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.ess-cm-colhead:hover { color: var(--ess-accent); text-decoration: underline; }
 
 /* three controls, one per line: they read top to bottom */
 .ess-cm-fields.ess-cm-bulk-fields {
@@ -2056,9 +2145,11 @@ body.ess-app {
 
 .ess-cm-footer {
     display: flex;
+    flex-wrap: wrap;            /* when narrow, a button drops to a new row */
     align-items: center;
     gap: 8px;
 }
+.ess-cm-footer .ess-modal-btn { padding: 7px 12px; }
 .ess-cm-footer .ess-modal-footer-spacer { flex: 1; }
 .ess-cm-footer .ess-modal-btn:disabled { opacity: 0.45; cursor: default; }
 
@@ -4311,6 +4402,9 @@ select.ess-param-select {
     border-top: 1px solid var(--ess-border);
 }
 
+/* The base is a neutral outlined button. Without its own colours a button
+   with no variant (cancel / primary / delete / danger / ess-modal-link)
+   showed the browser's white default. */
 .ess-modal-btn {
     padding: 8px 16px;
     font-size: 12px;
@@ -4318,7 +4412,17 @@ select.ess-param-select {
     border-radius: 4px;
     cursor: pointer;
     transition: all 0.15s;
+    background: var(--ess-bg-panel);
+    border: 1px solid var(--ess-border);
+    color: var(--ess-text-primary);
 }
+/* :where() keeps these at one class, the same as the base above, so they beat
+   it by order while every variant (two classes) keeps its own colours */
+.ess-modal-btn:where(:not(:disabled):hover) {
+    border-color: var(--ess-accent);
+    color: var(--ess-accent);
+}
+.ess-modal-btn:where(:disabled) { opacity: 0.5; cursor: not-allowed; }
 
 .ess-modal-btn.cancel {
     background: transparent;

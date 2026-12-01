@@ -44,8 +44,10 @@ class ConfigManagerModal {
         this.paramFilter = '';
         this._seq = 0;            // drops a slow fetch overtaken by a newer select
         this.checked = new Set(); // configs ticked for a bulk edit
-        this.mode = 'detail';     // 'detail' | 'bulk' (the right pane)
+        this.mode = 'detail';     // 'detail' | 'bulk' | 'compare' (the right pane)
         this.bulk = null;         // {data, param, op, value} while in bulk mode
+        this.compare = null;      // {data, diffOnly} while comparing
+        this.paramDiffOnly = false; // detail view: only params that differ from current
     }
 
     get isOpen() { return !!this._overlay; }
@@ -70,7 +72,7 @@ class ConfigManagerModal {
         this._overlay?.remove();
         this._overlay = null;
         document.removeEventListener('keydown', this._onKey);
-        this.selected = this.detail = this.draft = this.bulk = null;
+        this.selected = this.detail = this.draft = this.bulk = this.compare = null;
         this.mode = 'detail';
         this.checked.clear();
     }
@@ -91,9 +93,14 @@ class ConfigManagerModal {
                                placeholder="Filter name, system, subject, tag" spellcheck="false">
                         <div class="ess-cm-list"></div>
                         <div class="ess-cm-bulkbar">
-                            <span class="ess-cm-bulkbar-count"></span>
-                            <button class="ess-modal-btn" data-bulk="open" type="button">Set param…</button>
-                            <button class="ess-cm-icon" data-bulk="clear" type="button" title="Clear selection">×</button>
+                            <div class="ess-cm-bulkbar-head">
+                                <span class="ess-cm-bulkbar-count"></span>
+                                <button class="ess-cm-icon" data-bulk="clear" type="button" title="Clear selection">×</button>
+                            </div>
+                            <div class="ess-cm-bulkbar-btns">
+                                <button class="ess-modal-btn" data-bulk="compare" type="button">Compare</button>
+                                <button class="ess-modal-btn" data-bulk="open" type="button">Set param…</button>
+                            </div>
                         </div>
                     </div>
                     <div class="ess-cm-detail"></div>
@@ -116,6 +123,7 @@ class ConfigManagerModal {
         this.$('.ess-cm-bulkbar').addEventListener('click', (e) => {
             const act = e.target.closest('[data-bulk]')?.dataset.bulk;
             if (act === 'open') this.openBulk();
+            else if (act === 'compare') this.openCompare();
             else if (act === 'clear') { this.checked.clear(); this._renderList(); }
         });
 
@@ -215,10 +223,13 @@ class ConfigManagerModal {
 
     _onChecksChanged() {
         this._renderList();
-        // the bulk view follows the selection it was opened on
+        // the bulk and compare views follow the selection they were opened on
         if (this.mode === 'bulk') {
             if (this.checked.size === 0) this._leaveBulk();
             else this.openBulk();
+        } else if (this.mode === 'compare') {
+            if (this.checked.size < 2) this._leaveBulk();
+            else this.openCompare();
         }
     }
 
@@ -227,6 +238,9 @@ class ConfigManagerModal {
         const n = this.checked.size;
         bar.style.display = n ? '' : 'none';
         this.$('.ess-cm-bulkbar-count').textContent = `${n} selected`;
+        const cmp = this.$('[data-bulk="compare"]');
+        cmp.disabled = n < 2;
+        cmp.title = n < 2 ? 'Tick at least two configs to compare' : 'Compare the ticked configs side by side';
     }
 
     // =====================================================================
@@ -242,6 +256,7 @@ class ConfigManagerModal {
         this.selected = name;
         this.mode = 'detail';
         this.bulk = null;
+        this.compare = null;
         this._renderList();
         this.$('.ess-cm-detail').innerHTML = '<div class="ess-modal-loading">Loading…</div>';
 
@@ -344,6 +359,8 @@ class ConfigManagerModal {
                 <div class="ess-cm-section-title">Parameters
                     <input type="text" class="ess-modal-input ess-cm-param-filter" placeholder="Filter"
                            value="${attr(this.paramFilter)}" spellcheck="false">
+                    <label class="ess-cm-diffonly" title="Show only params whose current value differs from what this config loads">
+                        <input type="checkbox" ${this.paramDiffOnly ? 'checked' : ''}> only changed</label>
                 </div>
                 <div class="ess-cm-schema-note"></div>
                 <div class="ess-cm-prow ess-cm-phead">
@@ -360,6 +377,10 @@ class ConfigManagerModal {
         });
         const pf = pane.querySelector('.ess-cm-param-filter');
         pf.addEventListener('input', () => { this.paramFilter = pf.value; this._renderParams(); });
+        pane.querySelector('.ess-cm-diffonly input').addEventListener('change', (e) => {
+            this.paramDiffOnly = e.target.checked;
+            this._renderParams();
+        });
 
         this._renderVariantArgs();
         this._renderParams();
@@ -459,10 +480,16 @@ class ConfigManagerModal {
         const f = this.paramFilter.trim().toLowerCase();
         const esc = (x) => this.ctl.escapeHtml(String(x ?? ''));
         const attr = (x) => this.ctl.escapeAttr(String(x ?? ''));
+        // "only changed" means something only while this protocol is loaded
+        const hasCurrent = !!this._currentParams();
+        const diffOnly = hasCurrent && this.paramDiffOnly;
+        this.$('.ess-cm-diffonly').style.display = hasCurrent ? '' : 'none';
         const rows = this._paramNames().map(n => this._row(n))
-            .filter(r => !f || r.name.toLowerCase().includes(f));
+            .filter(r => !f || r.name.toLowerCase().includes(f))
+            .filter(r => !diffOnly || r.differs);
 
-        box.innerHTML = rows.length === 0 ? '<div class="ess-modal-empty">No params</div>' : rows.map(r => {
+        const empty = diffOnly ? 'Nothing differs from what is running' : 'No params';
+        box.innerHTML = rows.length === 0 ? `<div class="ess-modal-empty">${empty}</div>` : rows.map(r => {
             const badges =
                 (r.live ? '<span class="ess-cm-badge live" title="Live param: can be changed while recording">live</span>' : '') +
                 (r.stale ? '<span class="ess-cm-badge stale" title="The protocol no longer declares this; ignored on load">unused</span>' : '');
@@ -567,8 +594,8 @@ class ConfigManagerModal {
     _renderFooter() {
         if (!this._overlay) return;
         const q = (a) => this.$(`[data-act="${a}"]`);
-        // the bulk view carries its own Apply; the footer is just Close
-        const bulk = this.mode === 'bulk';
+        // the bulk and compare views carry their own actions; the footer is just Close
+        const bulk = this.mode !== 'detail';
         for (const a of ['load', 'clone', 'delete', 'take-all', 'revert', 'save']) {
             q(a).style.display = bulk ? 'none' : '';
         }
@@ -657,31 +684,45 @@ class ConfigManagerModal {
     // bulk: one param across the ticked configs
     // =====================================================================
 
-    async openBulk() {
-        if (!this.checked.size) return;
-        if (this.mode !== 'bulk') {
-            if (this._isDirty() && !confirm(`Discard unsaved changes to ${this.selected}?`)) return;
+    // Switch the right pane to a view of the ticked configs ('bulk' or
+    // 'compare'). Leaving the detail view drops its draft, after asking.
+    _enterMode(mode) {
+        if (this.mode === 'detail') {
+            if (this._isDirty() && !confirm(`Discard unsaved changes to ${this.selected}?`)) return false;
             this.detail = this.draft = null;   // re-read on the way back
         }
-        this.mode = 'bulk';
-        const seq = ++this._seq;
-        const names = [...this.checked].sort();
+        this.mode = mode;
         this._renderList();
         this._renderFooter();
-        const pane = this.$('.ess-cm-detail');
-        if (!this.bulk) pane.innerHTML = '<div class="ess-modal-loading">Loading…</div>';
+        return true;
+    }
 
-        let data;
+    // The ticked configs and their schemas (config_bulk_json), or null when
+    // the read failed or was overtaken by another
+    async _fetchChecked(showLoading) {
+        const seq = ++this._seq;
+        const mode = this.mode;
+        const names = [...this.checked].sort();
+        const pane = this.$('.ess-cm-detail');
+        if (showLoading) pane.innerHTML = '<div class="ess-modal-loading">Loading…</div>';
         try {
             const w = (x) => this._tclWord(x);
             const r = await this.ctl.sendConfigCommandAsync(`config_bulk_json ${w(names.map(w).join(' '))}`);
-            data = typeof r === 'string' ? JSON.parse(r) : r;
+            const data = typeof r === 'string' ? JSON.parse(r) : r;
+            return (seq === this._seq && this.mode === mode) ? data : null;
         } catch (e) {
-            if (seq !== this._seq) return;
-            pane.innerHTML = `<div class="ess-modal-error">Could not read the selected configs: ${this.ctl.escapeHtml(e.message)}</div>`;
-            return;
+            if (seq === this._seq) {
+                pane.innerHTML = `<div class="ess-modal-error">Could not read the selected configs: ${this.ctl.escapeHtml(e.message)}</div>`;
+            }
+            return null;
         }
-        if (seq !== this._seq || this.mode !== 'bulk') return;
+    }
+
+    async openBulk() {
+        if (!this.checked.size) return;
+        if (this.mode !== 'bulk' && !this._enterMode('bulk')) return;
+        const data = await this._fetchChecked(!this.bulk);
+        if (!data) return;
 
         // keep what was being set across a change of selection
         const prev = this.bulk || {};
@@ -697,6 +738,7 @@ class ConfigManagerModal {
     _leaveBulk() {
         this.mode = 'detail';
         this.bulk = null;
+        this.compare = null;
         if (this.selected) this.select(this.selected);
         else { this._renderList(); this._renderDetail(); }
     }
@@ -884,6 +926,155 @@ class ConfigManagerModal {
     }
 
     // =====================================================================
+    // compare: the ticked configs side by side
+    // =====================================================================
+
+    async openCompare() {
+        if (this.checked.size < 2) return;
+        if (this.mode !== 'compare' && !this._enterMode('compare')) return;
+        const data = await this._fetchChecked(!this.compare);
+        if (!data) return;
+        this.compare = { data, diffOnly: this.compare?.diffOnly ?? true };
+        this._renderCompare();
+    }
+
+    // The loaded params, when every compared config is for the loaded protocol
+    _compareCurrent() {
+        const s = this.ctl.state;
+        const { configs } = this.compare.data;
+        if (!s.currentSystem || !s.params || !Object.keys(s.params).length) return null;
+        const all = configs.every(c => c.system === s.currentSystem && c.protocol === s.currentProtocol);
+        return all ? s.params : null;
+    }
+
+    // Rows of the comparison: {section, name, cells: [{text, how, eff}], current?, differs}
+    //   how: 'stored' | 'default' (what loads when not stored) | 'missing'
+    //        (the protocol has no such param) | 'unknown' (no schema cached)
+    _compareRows() {
+        const { configs, schemas } = this.compare.data;
+        const cur = this._compareCurrent();
+        const rows = [];
+        const differs = (cells) => {
+            const effs = cells.map(c => c.how === 'missing' ? '\u0000missing'
+                                       : c.how === 'unknown' ? '\u0000unknown' : c.eff);
+            return effs.some(e => !this._eq(e, effs[0]));
+        };
+        const plain = (v) => v === undefined ? { text: '—', how: 'missing' } : { text: v, how: 'stored', eff: v };
+
+        // setup: what each config IS before any param
+        const setup = [['variant', c => c.variant], ['subject', c => c.subject || '']];
+        for (const [name, get] of setup) {
+            const cells = configs.map(c => plain(get(c)));
+            rows.push({ section: 'Setup', name, cells, differs: differs(cells) });
+        }
+        const vargNames = [...new Set(configs.flatMap(c => Object.keys(c.variant_args || {})))].sort();
+        for (const n of vargNames) {
+            const cells = configs.map(c => plain(c.variant_args?.[n]));
+            rows.push({ section: 'Variant settings', name: n, cells, differs: differs(cells) });
+        }
+
+        // params, in declaration order, then any only a config stores
+        const names = [];
+        for (const c of configs) {
+            for (const n of Object.keys(schemas[this._schemaKey(c)]?.params || {})) {
+                if (!names.includes(n)) names.push(n);
+            }
+        }
+        for (const c of configs) {
+            for (const n of Object.keys(c.params || {})) if (!names.includes(n)) names.push(n);
+        }
+        for (const n of names) {
+            let live = false;
+            const cells = configs.map(c => {
+                const schema = schemas[this._schemaKey(c)];
+                const info = schema?.params?.[n];
+                if (info?.live === '1') live = true;
+                if (Object.prototype.hasOwnProperty.call(c.params || {}, n)) {
+                    return { text: c.params[n], how: 'stored', eff: c.params[n] };
+                }
+                if (info) return { text: info.default, how: 'default', eff: info.default };
+                if (schema) return { text: '—', how: 'missing' };
+                return { text: '?', how: 'unknown' };
+            });
+            rows.push({
+                section: 'Parameters', name: n, live, cells,
+                current: cur && cur[n] ? cur[n].value : undefined,
+                differs: differs(cells),
+            });
+        }
+        return rows;
+    }
+
+    _renderCompare() {
+        const pane = this.$('.ess-cm-detail');
+        const cmp = this.compare;
+        const { configs } = cmp.data;
+        const esc = (x) => this.ctl.escapeHtml(String(x ?? ''));
+        const attr = (x) => this.ctl.escapeAttr(String(x ?? ''));
+        const cur = this._compareCurrent();
+        const rows = this._compareRows();
+        const nParamDiff = rows.filter(r => r.section === 'Parameters' && r.differs).length;
+        const nParams = rows.filter(r => r.section === 'Parameters').length;
+        const shown = rows.filter(r => !cmp.diffOnly || r.differs);
+        const cols = `minmax(130px, 1.2fr) repeat(${configs.length}, minmax(90px, 1fr))${cur ? ' minmax(80px, 0.8fr)' : ''}`;
+
+        const howTitle = {
+            default: 'Not stored: loads at the variant default',
+            missing: "This config's protocol has no such param",
+            unknown: 'Not stored, and its variant has not been loaded here, so its default is unknown',
+        };
+        let lastSection = null;
+        const body = shown.map(r => {
+            let head = '';
+            if (r.section !== lastSection) {
+                lastSection = r.section;
+                head = `<div class="ess-cm-crow ess-cm-csection" style="grid-template-columns:${cols}">
+                            <span>${esc(r.section)}</span></div>`;
+            }
+            const first = r.cells[0];
+            const cells = r.cells.map((c, i) => {
+                const odd = r.differs && i > 0 && !(c.how === first.how && this._eq(c.eff, first.eff));
+                const cls = [c.how !== 'stored' ? 'ess-cm-muted' : '', odd ? 'ess-cm-odd' : ''].join(' ');
+                return `<span class="${cls}" title="${attr(howTitle[c.how] || '')}">${esc(c.text)}</span>`;
+            }).join('');
+            const curCell = cur ? `<span class="ess-cm-cur">${esc(r.current ?? '')}</span>` : '';
+            const live = r.live ? '<span class="ess-cm-badge live">live</span>' : '';
+            return `${head}<div class="ess-cm-crow${r.differs ? ' differs' : ''}" style="grid-template-columns:${cols}">
+                        <span class="ess-cm-pname">${esc(r.name)}${live}</span>${cells}${curCell}</div>`;
+        }).join('');
+
+        pane.innerHTML = `
+            <div class="ess-cm-title">
+                <span class="ess-cm-title-name">Compare ${configs.length} configs</span>
+                <span class="ess-cm-title-path">${nParamDiff} of ${nParams} params differ</span>
+            </div>
+            <div class="ess-cm-meta">Greyed values are not stored: they load at the variant default.
+                Highlighted values differ from the first column.</div>
+            <div class="ess-cm-compare-toolbar">
+                <label><input type="checkbox" data-c="diff" ${cmp.diffOnly ? 'checked' : ''}> Only differences</label>
+                <span class="ess-modal-footer-spacer"></span>
+                <button class="ess-modal-btn cancel" data-c="back" type="button">Back</button>
+            </div>
+            <div class="ess-cm-compare">
+                <div class="ess-cm-crow ess-cm-phead" style="grid-template-columns:${cols}">
+                    <span></span>
+                    ${configs.map(c => `<span><button type="button" class="ess-cm-colhead" data-open="${attr(c.name)}"
+                        title="Open ${attr(c.name)}">${esc(c.name)}</button></span>`).join('')}
+                    ${cur ? '<span title="What is running now">current</span>' : ''}
+                </div>
+                ${body || '<div class="ess-modal-empty">No differences</div>'}
+            </div>`;
+
+        pane.querySelector('[data-c="diff"]').addEventListener('change', (e) => {
+            cmp.diffOnly = e.target.checked;
+            this._renderCompare();
+        });
+        pane.querySelector('[data-c="back"]').addEventListener('click', () => this._leaveBulk());
+        pane.querySelectorAll('[data-open]').forEach(b =>
+            b.addEventListener('click', () => this.select(b.dataset.open)));
+    }
+
+    // =====================================================================
     // live updates from ESSControl
     // =====================================================================
 
@@ -898,6 +1089,7 @@ class ConfigManagerModal {
             return;
         }
         this.$('.ess-cm-params')?.querySelectorAll('.ess-cm-prow').forEach(row => this._refreshRow(row));
+        if (this.mode === 'compare' && this.compare) this._renderCompare();   // its current column
         this._renderFooter();
     }
 

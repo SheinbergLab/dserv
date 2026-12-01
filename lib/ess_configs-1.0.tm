@@ -1084,8 +1084,9 @@ namespace eval ess::configs {
     # Bulk: one param across several configs
     #=========================================================================
 
-    # Several configs at once, for a bulk edit's preview, as JSON:
-    #   {configs: [{name, system, protocol, variant, params: {..}}],
+    # Several configs at once, for a bulk edit's preview or a comparison:
+    #   {configs: [{name, system, protocol, variant, subject,
+    #               params: {..}, variant_args: {..}}],
     #    schemas: {"sys/proto/variant": {exact, params: {..}} | null}}
     # Unknown names are left out rather than failing the lot.
     proc bulk_json {names args} {
@@ -1097,12 +1098,14 @@ namespace eval ess::configs {
             set config [get $n {*}$args]
             if {$config eq ""} continue
             $o map_open
-            foreach k {name system protocol variant} {
+            foreach k {name system protocol variant subject} {
                 $o string $k string [dict get $config $k]
             }
-            $o string params map_open
-            dict for {pk pv} [dict get $config params] { $o string $pk string $pv }
-            $o map_close
+            foreach k {params variant_args} {
+                $o string $k map_open
+                dict for {pk pv} [dict get $config $k] { $o string $pk string $pv }
+                $o map_close
+            }
             $o map_close
             set key "[dict get $config system]/[dict get $config protocol]/[dict get $config variant]"
             if {![dict exists $schemas $key]} {

@@ -235,6 +235,9 @@ check "preview: unknown left out"  [llength [dict get $bj configs]] 2
 check "preview: per-variant schema" [lsort [dict keys [dict get $bj schemas]]] \
     {joystick/forage/default joystick/forage/plain}
 check "preview: sibling borrowed"  [dict get $bj schemas joystick/forage/plain exact] false
+set bj1 [::yajl::json2dict [ess::configs::bulk_json {forage1}]]
+check "carries variant args"       [dict get [lindex [dict get $bj1 configs] 0] variant_args n_rep] 6
+check "carries subject"            [dict get [lindex [dict get $bj1 configs] 0] subject] sally
 
 check "unknown name fails all"     [catch {ess::configs::set_param_bulk {forage2 nope} stick_show 1}] 1
 check "...and changed nothing"     [dict exists [stored forage2] stick_show] 0
