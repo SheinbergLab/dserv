@@ -65,7 +65,9 @@ static int u_usb_init(const box_config_t *c)
 	return box_net_usb_init(with_data);
 }
 static int u_usb_available(void)                  { return 1; }        /* the always-there fallback */
-static int u_usb_connect(const box_config_t *c)   { (void) c; return 0; } /* enumeration is implicit */
+/* Enumeration is implicit; connecting (becoming active) starts a fresh session,
+ * so the next poll resets the framer and the box announces over USB. */
+static int u_usb_connect(const box_config_t *c)   { (void) c; box_net_usb_session_reset(); return 0; }
 static int u_usb_connected(void)                  { return box_net_usb_reading(); } /* host draining (DTR) */
 static int u_usb_poll(uint8_t *b, int m)          { return box_net_usb_server_poll(b, m); }
 static int u_usb_send(const uint8_t *b, int l)    { return box_net_usb_client_send(b, l); }

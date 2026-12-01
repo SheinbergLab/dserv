@@ -131,6 +131,39 @@ static int ptp_pair_read(uint64_t *box_us, uint64_t *ptp_us, uint32_t *window_us
 	return 0;
 }
 
+/* Is there a PTP master behind the 1588 counter right now? (+127)
+ *
+ * box_ptp_synced() only says the counter was SET to master time at some
+ * point; it stays true forever after, because a counter that lost its master
+ * keeps running at the last servo rate (holdover). Seen 2026-12-01 on the
+ * phototrigger box: Ethernet unplugged, uplink failed over to USB, and the
+ * clock stayed PTP-held on the holdover counter -- ticks ignored, every
+ * edge stamp walking ~2 us per second away from dserv (0.5 ms within
+ * minutes, and no bound). PTP only arrives over the Ethernet link, so no
+ * link is no master.
+ *
+ * A link that comes back has to settle first: the servo re-locks over a few
+ * seconds, and anchoring to the counter during that would hand its holdover
+ * error to the clock. */
+#define PTP_RELINK_SETTLE_MS 10000
+static int ptp_link_ok(void)
+{
+#if defined(CONFIG_NETWORKING)
+	static int64_t up_since_ms = -1;
+
+	if (!box_net_eth_link()) {
+		up_since_ms = -1;
+		return 0;
+	}
+	if (up_since_ms < 0) {
+		up_since_ms = k_uptime_get();
+	}
+	return k_uptime_get() - up_since_ms >= PTP_RELINK_SETTLE_MS;
+#else
+	return 1;
+#endif
+}
+
 /* Re-anchor box_clock from PTP. Trusted, so it also teaches the rate estimator
  * the box-local-vs-PTP crystal error -- which is exactly what that estimator
  * was built for, now fed by a source with no transport jitter.
@@ -147,7 +180,7 @@ static int ptp_reanchor(uint32_t *window_us)
 {
 	uint64_t box_us, ptp_us;
 
-	if (!ptp_offset_valid || !box_ptp_synced() ||
+	if (!ptp_offset_valid || !box_ptp_synced() || !ptp_link_ok() ||
 	    ptp_pair_read(&box_us, &ptp_us, window_us) != 0) {
 		return -1;
 	}
@@ -4738,6 +4771,20 @@ int main(void)
 
 					publish_sync_rate(0, 0);
 				}
+			}
+
+			/* +127: PTP lost its master (see ptp_link_ok) -> stop holding.
+			 * The offset and the PTP-taught rate are kept, so stamps stay
+			 * continuous; dropping trust hands the clock to the host's
+			 * ticks, which correct the holdover error and keep teaching
+			 * the rate, as on a box that booted on USB. Waits out an obs,
+			 * like the re-anchor above: within one trial holdover drifts
+			 * microseconds, a mid-trial step would not. */
+			if (clock_ptp_held && !box_obs_active() && !ptp_link_ok()) {
+				clock_ptp_held = 0;
+				box_clock_release_trust(&boxclk);
+				printk("sync: PTP master lost (eth link down) -> clock released to ticks\n");
+				publish_sync_rate(0, 0);   /* sync/stamp now reads "anchor" */
 			}
 #endif
 #endif

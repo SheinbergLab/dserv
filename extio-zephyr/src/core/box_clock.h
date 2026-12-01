@@ -124,6 +124,20 @@ static inline void box_clock_reset(box_clock_t *c)
     BOX_CLOCK_FENCE(); c->seq++;
 }
 
+/* The trusted source is gone (a PTP master lost, +127): keep the mapping --
+ * offset and rate both stay, so stamps do not step -- but forget the trusted
+ * endpoint, so sw ticks own the clock from here and teach the rate again
+ * (box_clock_tick learns only while have_trust is 0). */
+static inline void box_clock_release_trust(box_clock_t *c)
+{
+    c->seq++; BOX_CLOCK_FENCE();
+    c->have_trust = 0;
+    c->trust_dserv_us = c->trust_box_us = 0;
+    c->have_tick_base = 0;
+    c->tick_spikes = 0;
+    BOX_CLOCK_FENCE(); c->seq++;
+}
+
 /* One slope sample (ppb) from a trusted pair: see "Far samples" above. The
  * caller holds the seqlock. */
 static inline void box_clock_rate_sample(box_clock_t *c, int64_t sample)

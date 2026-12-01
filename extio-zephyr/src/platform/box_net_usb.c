@@ -137,9 +137,16 @@ int box_net_usb_init(int with_data_pipe)
 	return 0;
 }
 
+/* DTR as the last poll saw it. A rise is a fresh session (BOX_NET_RESET). */
+static int prev_dtr;
+
+void box_net_usb_session_reset(void)
+{
+	prev_dtr = 0;
+}
+
 int box_net_usb_server_poll(uint8_t *buf, int max)
 {
-	static int prev_dtr;
 	int dtr = box_net_usb_reading();
 	mk_n = 0;
 	if (dtr && !prev_dtr) {                     /* host just opened the tty */

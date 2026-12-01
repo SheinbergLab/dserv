@@ -244,6 +244,32 @@ int main(void)
         int32_t r0 = c.rate_ppb;
         for (int i = 0; i < 60; i++) { d += 1000000; box_clock_tick(&c, d, box_at(d + 300, 900)); }
         CHECK(c.rate_ppb == r0, "ticks never teach a TTL-anchored rate");
+
+        /* +127: PTP held the clock, then lost its master (eth unplugged).
+         * The mapping is kept; ticks take over and keep teaching the rate.
+         * Holdover is modelled as the box now running 5 ppm off the rate
+         * PTP taught, which also leaves the mapping ~200 us wrong here. */
+        printf("trusted source released to ticks (PTP master lost):\n");
+        box_clock_reset(&c);
+        d = run(&c, T0, 20, 2000000, 43, 0);
+        r0 = c.rate_ppb;
+        long long e0 = stamp_err(&c, d + 500000, 43);
+        box_clock_release_trust(&c);
+        CHECK(stamp_err(&c, d + 500000, 43) == e0 && c.rate_ppb == r0 && c.synced,
+              "release keeps offset and rate (no step)");
+        long long worst = 0;
+        for (int i = 0; i < 120; i++) {
+            d += 1000000;
+            box_clock_tick(&c, d, box_at(d + 200, 48));
+            if (i >= 10) {
+                long long e = stamp_err(&c, d + 500000, 48);
+                if (llabs(e) > llabs(worst)) worst = e;
+            }
+        }
+        printf("       rate %d ppb (was %d, truth ~-48000), worst stamp %lld us\n",
+               c.rate_ppb, r0, worst);
+        CHECK(llabs(c.rate_ppb + 48000) < llabs(r0 + 48000), "ticks teach the rate again");
+        CHECK(llabs(worst) < 600, "stamps follow the ticks (within 600 us)");
     }
 
     printf(fails ? "\n%d FAILED\n" : "\nall passed\n", fails);

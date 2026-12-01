@@ -26,6 +26,13 @@ int box_net_usb_init(int with_data_pipe);
  * BOX_NET_RESET the pass the host opens the data tty (partial frame is stale). */
 int box_net_usb_server_poll(uint8_t *buf, int max);
 
+/* Make the next poll report BOX_NET_RESET if the host has the tty open, as if
+ * it had just opened it. For the arbiter switching TO usb (+127): the host's
+ * DTR rose long ago, while another uplink was active, so no rise would ever
+ * be seen, and the box never re-announced -- state/transport stayed "eth"
+ * on a box publishing over USB (2026-12-01). */
+void box_net_usb_session_reset(void);
+
 /* Arrival marks for the bytes the LAST box_net_usb_server_poll returned, in
  * order: end[i] is the offset just past the bytes of one received chunk and
  * us[i] its box_gpio_now_us() arrival (0 = not stamped); the last end equals
