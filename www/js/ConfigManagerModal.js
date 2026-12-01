@@ -88,6 +88,7 @@ class ConfigManagerModal {
                     <button class="ess-modal-btn" data-act="take-all" type="button"></button>
                     <button class="ess-modal-btn cancel" data-act="revert" type="button">Revert</button>
                     <button class="ess-modal-btn primary" data-act="save" type="button">Save</button>
+                    <button class="ess-modal-btn cancel" data-act="close" type="button">Close</button>
                 </div>
             </div>`;
         document.body.appendChild(ov);
@@ -505,6 +506,7 @@ class ConfigManagerModal {
     async _onAction(act) {
         const name = this.detail?.name;
         switch (act) {
+            case 'close':    return this.close();   // asks first if there are unsaved edits
             case 'save':     return this._save();
             case 'revert':   this._resetDraft(); return this._renderDetail();
             case 'take-all':
