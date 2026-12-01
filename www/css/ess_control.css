@@ -3161,11 +3161,7 @@ select.ess-param-select {
     color: var(--ess-text-muted);
 }
 
-/* Config menu (⋮ dropdown) */
-.ess-config-menu-wrapper {
-    position: relative;
-}
-
+/* small square button beside the config search (the config manager gear) */
 .ess-config-menu-btn {
     background: var(--ess-bg-tertiary);
     border: 1px solid var(--ess-border);
@@ -3181,25 +3177,6 @@ select.ess-param-select {
 .ess-config-menu-btn:hover {
     background: var(--ess-bg-secondary);
     color: var(--ess-text-primary);
-}
-
-.ess-config-menu {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    margin-top: 4px;
-    background: var(--ess-bg-primary);
-    border: 1px solid var(--ess-border);
-    border-radius: 6px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    min-width: 150px;
-    padding: 4px 0;
-    z-index: 100;
-    display: none;
-}
-
-.ess-config-menu.open {
-    display: block;
 }
 
 .ess-config-menu-action {
@@ -3273,28 +3250,6 @@ select.ess-param-select {
     color: var(--ess-accent);
 }
 
-/* Trash back button */
-.ess-config-trash-back {
-    padding: 5px 10px;
-    font-size: 11px;
-    background: rgba(248, 113, 113, 0.1);
-    border: 1px solid rgba(248, 113, 113, 0.3);
-    border-radius: 4px;
-    color: var(--ess-error);
-    cursor: pointer;
-    transition: all 0.15s;
-}
-
-.ess-config-trash-back:hover {
-    background: rgba(248, 113, 113, 0.2);
-    border-color: rgba(248, 113, 113, 0.5);
-}
-
-#ess-config-trash-count {
-    font-size: 10px;
-    font-weight: 600;
-}
-
 /* Config list */
 .ess-config-list {
     flex: 1;
@@ -3303,11 +3258,6 @@ select.ess-param-select {
     border: 1px solid var(--ess-border);
     border-radius: 4px;
     background: var(--ess-bg-panel);
-}
-
-.ess-config-list.trash-view {
-    border-color: rgba(248, 113, 113, 0.3);
-    background: rgba(248, 113, 113, 0.03);
 }
 
 .ess-config-empty {
@@ -3386,50 +3336,6 @@ select.ess-param-select {
 .ess-config-item-load:hover {
     background: rgba(74, 222, 128, 0.2);
     border-color: var(--ess-success);
-}
-
-/* Archived item buttons */
-.ess-config-item-restore {
-    padding: 3px 8px;
-    font-size: 9px;
-    font-weight: 500;
-    background: rgba(124, 138, 255, 0.1);
-    border: 1px solid rgba(124, 138, 255, 0.3);
-    border-radius: 3px;
-    color: var(--ess-accent);
-    cursor: pointer;
-    transition: all 0.15s;
-}
-
-.ess-config-item-restore:hover {
-    background: rgba(124, 138, 255, 0.2);
-    border-color: var(--ess-accent);
-}
-
-.ess-config-item-delete-permanent {
-    padding: 3px 8px;
-    font-size: 9px;
-    font-weight: 500;
-    background: rgba(248, 113, 113, 0.1);
-    border: 1px solid rgba(248, 113, 113, 0.3);
-    border-radius: 3px;
-    color: var(--ess-error);
-    cursor: pointer;
-    transition: all 0.15s;
-}
-
-.ess-config-item-delete-permanent:hover {
-    background: rgba(248, 113, 113, 0.2);
-    border-color: var(--ess-error);
-}
-
-/* Archived item styling */
-.ess-config-item.archived {
-    opacity: 0.8;
-}
-
-.ess-config-item.archived .ess-config-item-name {
-    color: var(--ess-text-secondary);
 }
 
 .ess-config-item-meta {

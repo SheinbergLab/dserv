@@ -121,13 +121,11 @@ class ESSControl {
             
             // Config state
             configs: [],
-            archivedConfigs: [],
             configTags: [],
             currentConfig: null,  // {id, name} or null
             currentConfigModified: [],  // param names that differ from currentConfig
             configSearch: '',
             configTagFilter: '',
-            showingTrash: false,
 
             // Project filtering state
 	    activeProject: '',
@@ -136,10 +134,6 @@ class ESSControl {
             // Edit state
             editingConfig: null,  // full config object being edited, or null
             editForm: {},         // form field values during edit
-            
-            // Remote servers (manually entered during this session)
-            remoteServers: [],        // [{address: 'hostname', label: 'hostname'}]
-            backendRemoteServers: [],  // from configs/remote_servers datapoint
             
             // Queue state
             queues: [],               // list of available queues
@@ -335,19 +329,10 @@ class ESSControl {
                     <div class="ess-config-list-view" id="ess-config-list-view">
                         <!-- Search Row -->
                         <div class="ess-config-search-row">
-                            <button id="ess-config-trash-back" class="ess-config-trash-back" style="display: none;">← Back</button>
                             <input type="text" id="ess-config-search" class="ess-config-search"
                                    placeholder="Search configs...">
                             <button id="ess-config-manager-btn" class="ess-config-menu-btn" type="button"
                                     title="Config manager: edit, compare with current, all configs">⚙</button>
-                            <div class="ess-config-menu-wrapper">
-                                <button id="ess-config-menu-btn" class="ess-config-menu-btn" title="Config actions">⋮</button>
-                                <div class="ess-config-menu" id="ess-config-menu">
-                                    <button class="ess-config-menu-action" data-action="trash">
-                                        🗑 View Trash <span id="ess-config-trash-count"></span>
-                                    </button>
-                                </div>
-                            </div>
                         </div>
                         
                         <!-- Tag Filter Row -->
@@ -611,10 +596,6 @@ class ESSControl {
             configSearch: this.container.querySelector('#ess-config-search'),
             configTagsRow: this.container.querySelector('#ess-config-tags-row'),
             configTagsList: this.container.querySelector('#ess-config-tags-list'),
-            configMenuBtn: this.container.querySelector('#ess-config-menu-btn'),
-            configMenu: this.container.querySelector('#ess-config-menu'),
-            configTrashBack: this.container.querySelector('#ess-config-trash-back'),
-            configTrashCount: this.container.querySelector('#ess-config-trash-count'),
             configList: this.container.querySelector('#ess-config-list'),
             
             // Config status bar
@@ -812,34 +793,6 @@ class ESSControl {
             ?.addEventListener('click', () => this.openConfigManager());
 
         // Config menu button
-        this.elements.configMenuBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            this.toggleConfigMenu();
-        });
-        
-        // Config menu actions
-        this.elements.configMenu.querySelectorAll('.ess-config-menu-action').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const action = btn.dataset.action;
-                this.closeConfigMenu();
-                
-                switch (action) {
-                    case 'trash':
-                        this.toggleTrashView();
-                        break;
-                }
-            });
-        });
-        
-        // Close config menu when clicking elsewhere
-        document.addEventListener('click', () => this.closeConfigMenu());
-        
-        // Trash back button
-        this.elements.configTrashBack.addEventListener('click', () => {
-            this.toggleTrashView();  // Toggle back to normal view
-        });
-        
         // Config New button - opens edit view in create mode
         this.elements.btnConfigNew.addEventListener('click', () => this.startCreateConfig());
 
@@ -966,20 +919,6 @@ class ESSControl {
      */
     closeQueueMenu() {
         this.elements.queueMenu.classList.remove('open');
-    }
-    
-    /**
-     * Toggle config menu visibility
-     */
-    toggleConfigMenu() {
-        this.elements.configMenu.classList.toggle('open');
-    }
-    
-    /**
-     * Close config menu
-     */
-    closeConfigMenu() {
-        this.elements.configMenu.classList.remove('open');
     }
     
     /**
@@ -1258,10 +1197,6 @@ class ESSControl {
             this.updateConfigList(data.value);
         });
         
-        this.dpManager.subscribe('configs/archived', (data) => {
-            this.updateArchivedList(data.value);
-        });
-        
         this.dpManager.subscribe('configs/tags', (data) => {
             this.updateConfigTags(data.value);
         });
@@ -1280,16 +1215,6 @@ class ESSControl {
             this.state.currentConfigModified = names;
             this.updateConfigStatusBar();
             this._configManager?.refresh();
-        });
-        
-        // Mesh peers subscription (published by dserv-agent)
-        this.dpManager.subscribe('mesh/peers', (data) => {
-            this.updateMeshPeers(data.value);
-        });
-        
-        // Remote servers subscription (optional - if backend provides known servers)
-        this.dpManager.subscribe('configs/remote_servers', (data) => {
-            this.updateRemoteServers(data.value);
         });
         
         // Queue subscriptions
@@ -3170,55 +3095,13 @@ updateConfigRunButtons() {
         try {
             const configs = typeof data === 'string' ? JSON.parse(data) : data;
             this.state.configs = Array.isArray(configs) ? configs : [];
-            if (!this.state.showingTrash) {
-                this.renderConfigList();
-            }
+            this.renderConfigList();
             this._configManager?.refresh();
         } catch (e) {
             console.error('Failed to parse config list:', e);
             this.state.configs = [];
-            if (!this.state.showingTrash) {
-                this.renderConfigList();
-            }
+            this.renderConfigList();
         }
-    }
-    
-    updateArchivedList(data) {
-        try {
-            const configs = typeof data === 'string' ? JSON.parse(data) : data;
-            this.state.archivedConfigs = Array.isArray(configs) ? configs : [];
-            this.updateTrashCount();
-            if (this.state.showingTrash) {
-                this.renderConfigList();
-            }
-        } catch (e) {
-            console.error('Failed to parse archived config list:', e);
-            this.state.archivedConfigs = [];
-            this.updateTrashCount();
-        }
-    }
-    
-    updateTrashCount() {
-        const count = this.state.archivedConfigs.length;
-        this.elements.configTrashCount.textContent = count > 0 ? `(${count})` : '';
-    }
-    
-    toggleTrashView() {
-        this.state.showingTrash = !this.state.showingTrash;
-        this.elements.configList.classList.toggle('trash-view', this.state.showingTrash);
-        
-        // Show/hide back button and menu button
-        this.elements.configTrashBack.style.display = this.state.showingTrash ? '' : 'none';
-        this.elements.configMenuBtn.parentElement.style.display = this.state.showingTrash ? 'none' : '';
-        const cmBtn = this.container.querySelector('#ess-config-manager-btn');
-        if (cmBtn) cmBtn.style.display = this.state.showingTrash ? 'none' : '';
-
-        // Update search placeholder
-        this.elements.configSearch.placeholder = this.state.showingTrash 
-            ? 'Search trash...' 
-            : 'Search configs...';
-        
-        this.renderConfigList();
     }
     
     updateConfigTags(data) {
@@ -3338,16 +3221,13 @@ updateConfigRunButtons() {
     }
     
     renderConfigList() {
-        // Choose source based on view mode
-        let configs = this.state.showingTrash
-            ? this.state.archivedConfigs
-            : this.state.configs;
+        let configs = this.state.configs;
 
         // Defense in depth: the publisher scopes configs/list to the active
         // project, but if a stale cross-project union slips through (e.g.
         // publisher restarted mid-session), never render other projects'
         // entries.
-        if (!this.state.showingTrash && this.state.activeProject) {
+        if (this.state.activeProject) {
             configs = configs.filter(cfg =>
                 !cfg.project || cfg.project === this.state.activeProject);
         }
@@ -3371,8 +3251,8 @@ updateConfigRunButtons() {
             });
         }
         
-        // Apply tag filter (only for normal view)
-        if (!this.state.showingTrash && this.state.configTagFilter) {
+        // Apply tag filter
+        if (this.state.configTagFilter) {
             configs = configs.filter(cfg => {
                 const tags = this.parseTags(cfg.tags);
                 return tags.includes(this.state.configTagFilter);
@@ -3387,180 +3267,132 @@ updateConfigRunButtons() {
         const list = this.elements.configList;
         
         if (configs.length === 0) {
-            const emptyMsg = this.state.showingTrash 
-                ? 'Trash is empty' 
-                : 'No matching configurations';
-            list.innerHTML = `<div class="ess-config-empty">${emptyMsg}</div>`;
+            list.innerHTML = '<div class="ess-config-empty">No matching configurations</div>';
             return;
         }
         
-        if (this.state.showingTrash) {
-            // Render trash view
-            list.innerHTML = configs.map(cfg => {
-                const tags = this.parseTags(cfg.tags);
-                
-                return `
-                    <div class="ess-config-item archived" data-name="${this.escapeAttr(cfg.name)}">
-                        <div class="ess-config-item-main">
-                            <span class="ess-config-item-name">${this.escapeHtml(cfg.name)}</span>
-                            <button class="ess-config-item-restore">Restore</button>
-                            <button class="ess-config-item-delete-permanent">Delete</button>
+        // Render the list
+        list.innerHTML = configs.map(cfg => {
+            const isActive = this.state.currentConfig?.name === cfg.name;
+            return `
+                <div class="ess-config-item ${isActive ? 'active' : ''}" data-name="${this.escapeAttr(cfg.name)}"
+                     data-path="${this.escapeAttr(`${cfg.system || ''}/${cfg.protocol || ''}/${cfg.variant || ''}`)}">
+                    <div class="ess-config-item-name-row">
+                        <span class="ess-config-item-name">${this.escapeHtml(cfg.name)}</span>
+                        <div class="ess-config-item-actions">
+                            <button class="ess-config-item-menu-btn" title="More actions">⋮</button>
+                            <div class="ess-config-item-menu">
+                                <button class="ess-config-menu-action" data-action="view">View Details</button>
+                                <button class="ess-config-menu-action" data-action="edit">Edit</button>
+                                <!-- enabled on menu open, only if this config's system/protocol/variant is loaded -->
+                                <button class="ess-config-menu-action" data-action="update-current">Update from Current</button>
+                                <button class="ess-config-menu-action" data-action="clone">Clone</button>
+                                <div class="ess-config-menu-divider"></div>
+                                <button class="ess-config-menu-action danger" data-action="delete">Delete</button>
+                            </div>
                         </div>
+                    </div>
+                    <div class="ess-config-item-bottom">
                         <div class="ess-config-item-meta">
                             ${cfg.subject ? `<span class="ess-config-item-subject">${this.escapeHtml(cfg.subject)}</span>` : ''}
                             <span class="ess-config-item-path">${this.escapeHtml(cfg.system || '')}/${this.escapeHtml(cfg.protocol || '')}/${this.escapeHtml(cfg.variant || '')}</span>
                         </div>
-                        ${tags.length > 0 ? `
-                            <div class="ess-config-item-tags">
-                                ${tags.map(t => `<span class="ess-config-tag">${this.escapeHtml(t)}</span>`).join('')}
-                            </div>
-                        ` : ''}
+                        <div class="ess-config-item-buttons">
+                            <button class="ess-config-item-run" title="Load config, open datafile, ready for Go">Open</button>
+                            <button class="ess-config-item-load" title="Load setup only">Load</button>
+                        </div>
                     </div>
-                `;
-            }).join('');
+                </div>
+            `;
+        }).join('');
+        
+        // Bind normal item handlers
+        list.querySelectorAll('.ess-config-item').forEach(item => {
+            const name = item.dataset.name;
             
-            // Bind trash item handlers
-            list.querySelectorAll('.ess-config-item').forEach(item => {
-                const name = item.dataset.name;
+            // Run button - run or close file
+            item.querySelector('.ess-config-item-run')?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const isThisConfig = this.state.queueState?.current_config === name;
+                const status = this.state.queueState?.status;
                 
-                item.querySelector('.ess-config-item-restore')?.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    this.restoreConfig(name);
-                });
-                
-                item.querySelector('.ess-config-item-delete-permanent')?.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    this.permanentlyDeleteConfig(name);
-                });
+                if (isThisConfig && status !== 'idle') {
+                    // This config is active (running or file open) - close it
+                    this.closeRun();
+                } else {
+                    // Idle - start run
+                    this.runConfig(name);
+                }
             });
-        } else {
-            // Render normal view
-           list.innerHTML = configs.map(cfg => {
-                const isActive = this.state.currentConfig?.name === cfg.name;
-                return `
-                    <div class="ess-config-item ${isActive ? 'active' : ''}" data-name="${this.escapeAttr(cfg.name)}"
-                         data-path="${this.escapeAttr(`${cfg.system || ''}/${cfg.protocol || ''}/${cfg.variant || ''}`)}">
-                        <div class="ess-config-item-name-row">
-                            <span class="ess-config-item-name">${this.escapeHtml(cfg.name)}</span>
-                            <div class="ess-config-item-actions">
-                                <button class="ess-config-item-menu-btn" title="More actions">⋮</button>
-                                <div class="ess-config-item-menu">
-                                    <button class="ess-config-menu-action" data-action="view">View Details</button>
-                                    <button class="ess-config-menu-action" data-action="edit">Edit</button>
-                                    <!-- enabled on menu open, only if this config's system/protocol/variant is loaded -->
-                                    <button class="ess-config-menu-action" data-action="update-current">Update from Current</button>
-                                    <button class="ess-config-menu-action" data-action="clone">Clone</button>
-                                    <button class="ess-config-menu-action" data-action="export">Export...</button>
-                                    <div class="ess-config-menu-divider"></div>
-                                    <button class="ess-config-menu-action danger" data-action="delete">Delete</button>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="ess-config-item-bottom">
-                            <div class="ess-config-item-meta">
-                                ${cfg.subject ? `<span class="ess-config-item-subject">${this.escapeHtml(cfg.subject)}</span>` : ''}
-                                <span class="ess-config-item-path">${this.escapeHtml(cfg.system || '')}/${this.escapeHtml(cfg.protocol || '')}/${this.escapeHtml(cfg.variant || '')}</span>
-                            </div>
-                            <div class="ess-config-item-buttons">
-                                <button class="ess-config-item-run" title="Load config, open datafile, ready for Go">Open</button>
-                                <button class="ess-config-item-load" title="Load setup only">Load</button>
-                            </div>
-                        </div>
-                    </div>
-                `;
-           }).join('');	    
             
-            // Bind normal item handlers
-            list.querySelectorAll('.ess-config-item').forEach(item => {
-                const name = item.dataset.name;
-                
-                // Run button - run or close file
-                item.querySelector('.ess-config-item-run')?.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    const isThisConfig = this.state.queueState?.current_config === name;
-                    const status = this.state.queueState?.status;
-                    
-                    if (isThisConfig && status !== 'idle') {
-                        // This config is active (running or file open) - close it
-                        this.closeRun();
-                    } else {
-                        // Idle - start run
-                        this.runConfig(name);
-                    }
-                });
-                
-                // Load button - load config only (no datafile)
-                item.querySelector('.ess-config-item-load')?.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    this.loadConfig(name);
-                });
+            // Load button - load config only (no datafile)
+            item.querySelector('.ess-config-item-load')?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                this.loadConfig(name);
+            });
 
-                // Menu button toggle
-                const menuBtn = item.querySelector('.ess-config-item-menu-btn');
-                const menu = item.querySelector('.ess-config-item-menu');
-                
-                menuBtn?.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    const wasOpen = menu.classList.contains('open');
-                    this.closeAllConfigMenus();
-                    if (!wasOpen) {
-                        // what is loaded may have changed since the list rendered
-                        const upd = menu.querySelector('[data-action="update-current"]');
-                        if (upd) {
-                            const loaded = this.state.currentSystem
-                                ? `${this.state.currentSystem}/${this.state.currentProtocol}/${this.state.currentVariant}`
-                                : '';
-                            const ok = loaded !== '' && item.dataset.path === loaded;
-                            upd.disabled = !ok;
-                            upd.title = ok
-                                ? 'Store the current params and variant settings in this config'
-                                : `Load ${item.dataset.path} first`;
-                        }
-                        menu.classList.add('open');
-                        this.positionConfigMenu(menuBtn, menu);
+            // Menu button toggle
+            const menuBtn = item.querySelector('.ess-config-item-menu-btn');
+            const menu = item.querySelector('.ess-config-item-menu');
+            
+            menuBtn?.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const wasOpen = menu.classList.contains('open');
+                this.closeAllConfigMenus();
+                if (!wasOpen) {
+                    // what is loaded may have changed since the list rendered
+                    const upd = menu.querySelector('[data-action="update-current"]');
+                    if (upd) {
+                        const loaded = this.state.currentSystem
+                            ? `${this.state.currentSystem}/${this.state.currentProtocol}/${this.state.currentVariant}`
+                            : '';
+                        const ok = loaded !== '' && item.dataset.path === loaded;
+                        upd.disabled = !ok;
+                        upd.title = ok
+                            ? 'Store the current params and variant settings in this config'
+                            : `Load ${item.dataset.path} first`;
                     }
-                });
-                
-                // Menu action handlers
-                menu?.querySelectorAll('.ess-config-menu-action').forEach(btn => {
-                    btn.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        const action = btn.dataset.action;
-                        menu.classList.remove('open');
-                        
-                        switch (action) {
-                            case 'view':
-                            case 'edit':
-                                // both open the manager on this config; the
-                                // inline edit view remains for New only
-                                this.openConfigManager(name);
-                                break;
-                            case 'clone':
-                                this.cloneConfig(name);
-                                break;
-                            case 'update-current':
-                                this.updateConfigFromCurrent(name);
-                                break;
-                            case 'export':
-                                this.showExportDialog(name);
-                                break;
-                            case 'delete':
-                                this.archiveConfig(name);
-                                break;
-                        }
-                    });
-                });
-                
-                // Click on row loads (but not if clicking button area)
-                item.addEventListener('click', (e) => {
-                    if (!e.target.closest('.ess-config-item-actions') && 
-                        !e.target.closest('.ess-config-item-run') &&
-                        !e.target.closest('.ess-config-item-load')) {
-                        this.loadConfig(name);
+                    menu.classList.add('open');
+                    this.positionConfigMenu(menuBtn, menu);
+                }
+            });
+            
+            // Menu action handlers
+            menu?.querySelectorAll('.ess-config-menu-action').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const action = btn.dataset.action;
+                    menu.classList.remove('open');
+                    
+                    switch (action) {
+                        case 'view':
+                        case 'edit':
+                            // both open the manager on this config; the
+                            // inline edit view remains for New only
+                            this.openConfigManager(name);
+                            break;
+                        case 'clone':
+                            this.cloneConfig(name);
+                            break;
+                        case 'update-current':
+                            this.updateConfigFromCurrent(name);
+                            break;
+                        case 'delete':
+                            this.archiveConfig(name);
+                            break;
                     }
                 });
             });
-        }
+            
+            // Click on row loads (but not if clicking button area)
+            item.addEventListener('click', (e) => {
+                if (!e.target.closest('.ess-config-item-actions') && 
+                    !e.target.closest('.ess-config-item-run') &&
+                    !e.target.closest('.ess-config-item-load')) {
+                    this.loadConfig(name);
+                }
+            });
+        });
 
         // Apply run/close button state after rendering
         this.updateConfigRunButtons();
@@ -3818,16 +3650,18 @@ updateConfigRunButtons() {
             const result = await this.sendConfigCommandAsync(`config_queues_using {${name}}`);
             const queueNames = this.parseListData(result);
             
+            // Archived configs stay in the database but nothing lists them,
+            // so to the user this is a delete: always confirm it.
             if (queueNames.length > 0) {
                 const queueList = queueNames.join(', ');
                 const action = confirm(
                     `"${name}" is used by ${queueNames.length === 1 ? 'queue' : 'queues'}: ${queueList}\n\n` +
-                    `Delete ${queueNames.length === 1 ? 'this queue' : 'these queues'} and then move the config to trash?\n\n` +
+                    `Delete ${queueNames.length === 1 ? 'this queue' : 'these queues'} and then the config?\n\n` +
                     `Cancel to keep everything as-is.`
                 );
-                
-                if (!action) return;
-                
+
+                if (!action) return false;
+
                 // Delete the referencing queues first
                 for (const qName of queueNames) {
                     this.emit('log', { message: `Deleting queue: ${qName}...`, level: 'info' });
@@ -3835,11 +3669,12 @@ updateConfigRunButtons() {
                 }
                 this.emit('log', { message: `Deleted ${queueNames.length} queue${queueNames.length !== 1 ? 's' : ''}`, level: 'info' });
                 this.refreshQueueList();
+            } else if (!confirm(`Delete config "${name}"?`)) {
+                return false;
             }
-            
-            this.emit('log', { message: `Moving to trash: ${name}...`, level: 'info' });
+
             await this.sendConfigCommandAsync(`config_archive {${name}}`);
-            this.emit('log', { message: `Moved to trash: ${name}`, level: 'info' });
+            this.emit('log', { message: `Deleted config: ${name}`, level: 'info' });
             
             // Clear current config if it was the archived one
             if (this.state.currentConfig?.name === name) {
@@ -3849,56 +3684,10 @@ updateConfigRunButtons() {
             
             // Refresh list
             this.refreshConfigList();
-        } catch (e) {
-            this.emit('log', { message: `Failed to archive config: ${e.message}`, level: 'error' });
-        }
-    }
-    
-    async restoreConfig(name) {
-        try {
-            this.emit('log', { message: `Restoring config: ${name}...`, level: 'info' });
-            await this.sendConfigCommandAsync(`config_restore {${name}}`);
-            this.emit('log', { message: `Restored config: ${name}`, level: 'info' });
-            
-            // Refresh list
-            this.refreshConfigList();
-        } catch (e) {
-            this.emit('log', { message: `Failed to restore config: ${e.message}`, level: 'error' });
-        }
-    }
-    
-    async permanentlyDeleteConfig(name) {
-        try {
-            // Check if any queues reference this config
-            const result = await this.sendConfigCommandAsync(`config_queues_using {${name}}`);
-            const queueNames = this.parseListData(result);
-            
-            let msg = `Permanently delete "${name}"?\n\nThis cannot be undone.`;
-            if (queueNames.length > 0) {
-                const queueList = queueNames.join(', ');
-                msg = `"${name}" is used by ${queueNames.length === 1 ? 'queue' : 'queues'}: ${queueList}\n\n` +
-                      `${queueNames.length === 1 ? 'This queue' : 'These queues'} will also be deleted.\n\nThis cannot be undone.`;
-            }
-            
-            if (!confirm(msg)) return;
-            
-            // Delete referencing queues first
-            for (const qName of queueNames) {
-                this.emit('log', { message: `Deleting queue: ${qName}...`, level: 'info' });
-                await this.sendConfigCommandAsync(`queue_delete {${qName}}`);
-            }
-            if (queueNames.length > 0) {
-                this.refreshQueueList();
-            }
-            
-            this.emit('log', { message: `Permanently deleting: ${name}...`, level: 'info' });
-            await this.sendConfigCommandAsync(`config_delete {${name}}`);
-            this.emit('log', { message: `Permanently deleted: ${name}`, level: 'info' });
-            
-            // Refresh list
-            this.refreshConfigList();
+            return true;
         } catch (e) {
             this.emit('log', { message: `Failed to delete config: ${e.message}`, level: 'error' });
+            return false;
         }
     }
     
@@ -4430,216 +4219,6 @@ updateConfigRunButtons() {
             this.cancelEdit();
         } catch (e) {
             this.emit('log', { message: `Failed to update config: ${e.message}`, level: 'error' });
-        }
-    }
-    
-    // =========================================================================
-    // SECTION 6b: IMPORT/EXPORT - Peer Config Sharing
-    // =========================================================================
-    
-    /**
-     * Get mesh peers from subscribed datapoint (populated by dserv-agent)
-     * Falls back to empty array if not yet available
-     */
-    getMeshPeers() {
-        const peers = this.state.meshPeers || [];
-        // Filter out local peer for import/export
-        return peers.filter(p => !p.isLocal);
-    }
-    
-    /**
-     * Update mesh peers from datapoint subscription
-     */
-    updateMeshPeers(data) {
-        try {
-            const peers = typeof data === 'string' ? JSON.parse(data) : data;
-            this.state.meshPeers = Array.isArray(peers) ? peers : [];
-        } catch (e) {
-            console.error('Failed to parse mesh peers:', e);
-            this.state.meshPeers = [];
-        }
-    }
-    
-    /**
-     * Update remote servers from backend datapoint
-     * Expected format: [{address: "hostname", label: "Display Name"}, ...]
-     * or simple array of strings: ["hostname1", "hostname2", ...]
-     */
-    updateRemoteServers(data) {
-        try {
-            let servers = typeof data === 'string' ? JSON.parse(data) : data;
-            if (!Array.isArray(servers)) {
-                servers = [];
-            }
-            
-            // Normalize to {address, label} format
-            const normalized = servers.map(s => {
-                if (typeof s === 'string') {
-                    return { address: s, label: s };
-                }
-                return { address: s.address || s.host || s, label: s.label || s.name || s.address || s };
-            });
-            
-            // Merge with session servers (session servers take priority, no duplicates)
-            const sessionAddresses = new Set(this.state.remoteServers.map(s => s.address));
-            const backendServers = normalized.filter(s => !sessionAddresses.has(s.address));
-            
-            // Store backend servers separately so session additions appear first
-            this.state.backendRemoteServers = backendServers;
-        } catch (e) {
-            console.error('Failed to parse remote servers:', e);
-            this.state.backendRemoteServers = [];
-        }
-    }
-    
-    /**
-     * Get combined list of remote servers (session + backend)
-     */
-    getRemoteServers() {
-        const session = this.state.remoteServers || [];
-        const backend = this.state.backendRemoteServers || [];
-        return [...session, ...backend];
-    }
-        
-    /**
-     * Show export dialog - select peer to export to
-     */
-    async showExportDialog(configName) {
-        const peers = this.getMeshPeers();
-        const recentServers = this.getRemoteServers();
-        
-        // Create modal for destination selection
-        const modal = document.createElement('div');
-        modal.className = 'ess-modal-overlay';
-        modal.innerHTML = `
-            <div class="ess-modal">
-                <div class="ess-modal-header">
-                    <span class="ess-modal-title">Export Config</span>
-                    <button class="ess-modal-close">×</button>
-                </div>
-                <div class="ess-modal-body">
-                    <div class="ess-modal-section">
-                        <label class="ess-modal-label">Config:</label>
-                        <div class="ess-modal-value">${this.escapeHtml(configName)}</div>
-                    </div>
-                    <div class="ess-modal-section">
-                        <label class="ess-modal-label">Export to:</label>
-                        <select class="ess-modal-select" id="ess-export-peer-select">
-                            <option value="">-- Select destination --</option>
-                            <option value="__custom__">Enter IP address...</option>
-                            ${recentServers.length > 0 ? `<optgroup label="Recent Servers">
-                                ${recentServers.map(s => `<option value="${this.escapeAttr(s.address)}">${this.escapeHtml(s.label)}</option>`).join('')}
-                            </optgroup>` : ''}
-                            ${peers.length > 0 ? `<optgroup label="Mesh Peers">
-                                ${peers.map(p => `<option value="${p.ipAddress}">${this.escapeHtml(p.name)} (${p.ipAddress})</option>`).join('')}
-                            </optgroup>` : ''}
-                        </select>
-                    </div>
-                    <div class="ess-modal-section" id="ess-export-custom-ip-section" style="display: none;">
-                        <label class="ess-modal-label">Remote server address:</label>
-                        <input type="text" class="ess-modal-input" id="ess-export-custom-ip" 
-                               placeholder="hostname or IP address">
-                    </div>
-                </div>
-                <div class="ess-modal-footer">
-                    <button class="ess-modal-btn cancel" id="ess-export-cancel">Cancel</button>
-                    <button class="ess-modal-btn primary" id="ess-export-confirm" disabled>Export</button>
-                </div>
-            </div>
-        `;
-        
-        document.body.appendChild(modal);
-        
-        const peerSelect = modal.querySelector('#ess-export-peer-select');
-        const customIpSection = modal.querySelector('#ess-export-custom-ip-section');
-        const customIpInput = modal.querySelector('#ess-export-custom-ip');
-        const confirmBtn = modal.querySelector('#ess-export-confirm');
-        const cancelBtn = modal.querySelector('#ess-export-cancel');
-        const closeBtn = modal.querySelector('.ess-modal-close');
-        
-        // Helper to get current target IP
-        const getTargetIp = () => {
-            if (peerSelect.value === '__custom__') {
-                return customIpInput.value.trim();
-            }
-            return peerSelect.value;
-        };
-        
-        // Update confirm button state
-        const updateConfirmState = () => {
-            confirmBtn.disabled = !getTargetIp();
-        };
-        
-        peerSelect.addEventListener('change', () => {
-            if (peerSelect.value === '__custom__') {
-                customIpSection.style.display = 'block';
-                customIpInput.focus();
-                confirmBtn.disabled = true;
-            } else {
-                customIpSection.style.display = 'none';
-                updateConfirmState();
-            }
-        });
-        
-        customIpInput.addEventListener('input', updateConfirmState);
-        
-        confirmBtn.addEventListener('click', async () => {
-            const ip = getTargetIp();
-            if (!ip) return;
-            
-            // If this was a custom IP, save it to session list
-            if (peerSelect.value === '__custom__' && customIpInput.value.trim()) {
-                this.addRemoteServer(customIpInput.value.trim());
-            }
-            
-            confirmBtn.disabled = true;
-            confirmBtn.textContent = 'Exporting...';
-            
-            try {
-                // Get export JSON locally
-                const exportJson = await this.sendConfigCommandAsync(`config_export {${configName}}`);
-                
-                // Send to remote via remoteSend
-                await this.dpManager.connection.sendRaw(
-                    `remoteSend ${ip} {send configs {config_import {${exportJson}}}}`
-                );
-                
-                modal.remove();
-                this.emit('log', { message: `Exported "${configName}" to ${ip}`, level: 'info' });
-                
-            } catch (e) {
-                modal.remove();
-                this.emit('log', { message: `Export failed: ${e.message}`, level: 'error' });
-            }
-        });
-        
-        // Cancel/close
-        const closeModal = () => modal.remove();
-        cancelBtn.addEventListener('click', closeModal);
-        closeBtn.addEventListener('click', closeModal);
-        modal.addEventListener('click', (e) => {
-            if (e.target === modal) closeModal();
-        });
-    }
-    
-    /**
-     * Add a remote server to the session list
-     */
-    addRemoteServer(address) {
-        // Don't add duplicates
-        if (this.state.remoteServers.some(s => s.address === address)) {
-            return;
-        }
-        
-        // Add to front of list
-        this.state.remoteServers.unshift({
-            address: address,
-            label: address
-        });
-        
-        // Keep only most recent 5
-        if (this.state.remoteServers.length > 5) {
-            this.state.remoteServers.pop();
         }
     }
     

@@ -638,8 +638,8 @@ class ConfigManagerModal {
                 return;
             }
             case 'delete':
-                if (!name || !confirm(`Move "${name}" to the trash?`)) return;
-                await this.ctl.archiveConfig(name);
+                // archiveConfig asks (and names any queues that use it)
+                if (!name || !(await this.ctl.archiveConfig(name))) return;
                 this.detail = this.draft = null;
                 this.selected = null;
                 this._renderList();

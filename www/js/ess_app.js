@@ -177,7 +177,7 @@ function requestInitialData() {
           ess/sling/state ess/sling/pull ess/sling/release
           ess/session_stats
           graphics/stimulus
-          em/settings em/source_active mesh/peers
+          em/settings em/source_active
           openephys/status
           ess/rmt_connected ess/rmt_host ess/stim_required
           system/hostname system/hostaddr system/os
@@ -189,7 +189,7 @@ function requestInitialData() {
           juicer/backend juicer/target juicer/error juicer/ms_per_ml
           juicer/hand_ml settings/juicer/destination
           configs/list configs/tags configs/quick_picks configs/current
-          configs/current_modified configs/remote_servers
+          configs/current_modified
           queues/list queues/state queues/items
           projects/list projects/active projects/active_detail
           ess/registry/url ess/registry/workgroup ess/registry/sync_status
@@ -1389,8 +1389,7 @@ document.addEventListener('DOMContentLoaded', init);
  * are frequently unroutable from wherever the browser happens to be -- another
  * subnet, a private rig network, a different site -- so most entries led to a
  * page that could not load. A menu whose items are expected to fail is worse
- * than no menu. mesh/peers itself is still used, by ESSControl's remote-config
- * server list, and js/mesh_dropdown.js is still in the tree for other pages.
+ * than no menu. js/mesh_dropdown.js is still in the tree for other pages.
  */
 
 // Initialize Tcl terminal
