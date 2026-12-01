@@ -26,6 +26,7 @@
 #if defined(BOX_HAVE_ADC) && (defined(CONFIG_SOC_MCXN947) || defined(CONFIG_SOC_MIMXRT1062))
 
 #include "box_adc.h"
+#include "cmp_track.h"
 #include <fsl_clock.h>
 
 /* ==== THE HARDWARE: everything below this block is board-independent ====
@@ -204,13 +205,16 @@ static void hw_off(void)
 
 /* ---- the plateau tracker (ADC counts, 12-bit) ----
  *
- * A PLATEAU is the signal still -- every sample within the band of the run's
- * level -- for TRK_SETTLE_US; its value is the run's mean. Learning needs
- * three: level A, then B at least TRK_MIN_STEP away, then A again (the RETURN
- * is what says A and B are the two states of the patch and not a hand passing
- * over). Readings in between the two levels are ignored throughout. */
-#define TRK_BAND      32     /* "still": within this of the run's level (~26 mV) while learning */
-#define TRK_SETTLE_US 3000   /* still this long = a plateau */
+ * A PLATEAU is the signal holding one level: two consecutive 8 ms window
+ * means that agree, within the ripple (core/cmp_track.h, +128 -- before it,
+ * every sample within TRK_BAND for 3 ms, which a PWM-dimmed backlight never
+ * satisfies). Its value is the mean, and it carries its ripple envelope.
+ * Learning needs three: level A, then B at least TRK_MIN_STEP away, then A
+ * again (the RETURN is what says A and B are the two states of the patch and
+ * not a hand passing over). Readings in between the two levels are ignored
+ * throughout. The threshold goes between the dark ripple's top and the light
+ * ripple's bottom (cmp_track_threshold). */
+#define TRK_BAND      32     /* "still" floor: window means this close (~26 mV) while learning */
 #define TRK_MIN_STEP  CMP_MIN_STEP  /* two levels this far apart = dark and light (per board, above) */
 #define TRK_NEAR_DIV  3      /* a reading within step/3 of a level IS that level */
 #define TRK_EMA_SHIFT 3      /* locked: a level moves 1/8 of the way to each reading of it */
@@ -232,14 +236,15 @@ static uint8_t  vref_sel = CMP_VREF_DEF;  /* the DAC's reference select (per boa
 static int      dac_fixed = -1;      /* >= 0: fixed DAC code, armed at once */
 
 /* tracker */
-static bool     run_on;
-static int32_t  run_ref;
-static uint64_t run_t0;
-static int32_t  run_sum, run_n;
+static cmp_track_t trk;
 static int      n_seen;              /* learning: 0 none, 1 = A, 2 = A then B */
-static int32_t  lev_a, lev_b;        /* learning: first level, and the other one */
+static cmp_plateau_t pl_a, pl_b;     /* learning: first level, and the other one */
 static int32_t  lev_lo, lev_hi;      /* armed: the levels the threshold was set from, then tracked */
 static int32_t  thr_counts;          /* armed: the locked threshold, ADC counts */
+/* armed: where the threshold was put relative to the levels' midpoint (the
+ * envelope placement), so `drift` reads 0 at the lock; and the room it left
+ * on the tighter side of the ripple (negative = the envelopes overlap). */
+static int32_t  thr_bias, lock_margin;
 static uint8_t  dac_code;
 static int64_t  last_sample_ms = -1; /* uptime of the last scan that carried the channel */
 static bool     relearn_req;         /* asked for; applied outside an obs */
@@ -310,8 +315,7 @@ static void irq_disarm(void)
 
 static void tracker_reset(void)
 {
-	run_on = false;
-	run_sum = run_n = 0;
+	cmp_track_reset(&trk);
 	n_seen = 0;
 }
 
@@ -438,20 +442,29 @@ void box_cmp_relearn(void)
 	k_spin_unlock(&lock, k);
 }
 
-/* Lock the threshold at the midpoint of lo..hi and arm. */
-static void lock_at(int32_t lo, int32_t hi)
+/* Lock the threshold between the dark level lo and the light level hi -- in
+ * the gap between their ripple envelopes (cmp_track_threshold) -- and arm. */
+static void lock_at(const cmp_plateau_t *lo, const cmp_plateau_t *hi)
 {
-	lev_lo = lo;
-	lev_hi = hi;
-	dac_write(counts_to_code((lo + hi) / 2));
+	int32_t margin;
+	int32_t thr = cmp_track_threshold(lo, hi, &margin);
+
+	lev_lo = lo->mean;
+	lev_hi = hi->mean;
+	dac_write(counts_to_code(thr));
 	thr_counts = code_to_counts(dac_code);
+	thr_bias = thr - (lev_lo + lev_hi) / 2;
+	/* the room actually left, at the DAC's resolution */
+	lock_margin = MIN(thr_counts - lo->max, hi->min - thr_counts);
 	irq_arm();
 }
 
-/* A plateau at level p. Learning: A, B, then A again locks the threshold.
- * Armed: check the comparator agrees, and track the levels for `drift` only. */
-static void plateau(int32_t p)
+/* A plateau. Learning: A, B, then A again locks the threshold. Armed: check
+ * the comparator agrees, and track the levels for `drift` only. */
+static void plateau(const cmp_plateau_t *pl)
 {
+	int32_t p = pl->mean;
+
 	n_plateaus++;
 
 	if (state == ST_ARMED) {
@@ -476,37 +489,42 @@ static void plateau(int32_t p)
 
 	/* learning */
 	if (n_seen == 0) {
-		lev_a = p;
+		pl_a = *pl;
 		n_seen = 1;
 		return;
 	}
 	if (n_seen == 1) {
-		if (abs(p - lev_a) < TRK_MIN_STEP) {
-			lev_a = p;                    /* still A, drifting */
+		if (abs(p - pl_a.mean) < TRK_MIN_STEP) {
+			pl_a = *pl;                   /* still A, drifting */
 		} else {
-			lev_b = p;
+			pl_b = *pl;
 			n_seen = 2;
 		}
 		return;
 	}
 	/* n_seen == 2: waiting for the return to A */
-	int32_t step = abs(lev_b - lev_a);
+	int32_t step = abs(pl_b.mean - pl_a.mean);
 	int32_t near = step / TRK_NEAR_DIV;
 
-	if (abs(p - lev_a) <= near) {
-		lock_at(MIN(p, lev_b), MAX(p, lev_b));
-	} else if (abs(p - lev_b) <= near) {
-		lev_b = p;                            /* still B */
-	} else if ((p - lev_a) * (lev_b - lev_a) > 0 && abs(p - lev_a) > step) {
-		lev_b = p;                            /* beyond B, away from A: B was a way-station */
-	} else if (abs(p - lev_b) >= TRK_MIN_STEP) {
+	if (abs(p - pl_a.mean) <= near) {
+		/* the return: lock from the latest A and B */
+		if (p < pl_b.mean) {
+			lock_at(pl, &pl_b);
+		} else {
+			lock_at(&pl_b, pl);
+		}
+	} else if (abs(p - pl_b.mean) <= near) {
+		pl_b = *pl;                           /* still B */
+	} else if ((p - pl_a.mean) * (pl_b.mean - pl_a.mean) > 0 && abs(p - pl_a.mean) > step) {
+		pl_b = *pl;                           /* beyond B, away from A: B was a way-station */
+	} else if (abs(p - pl_b.mean) >= TRK_MIN_STEP) {
 		/* in between, or beyond A: A is not coming back. It may have been a
 		 * level from before the sensor was placed (a floating pin, a hand
 		 * moving it), and waiting for it would leave the box learning
 		 * forever. The last two levels are the pair now: B, then p, and a
 		 * return to B locks. */
-		lev_a = lev_b;
-		lev_b = p;
+		pl_a = pl_b;
+		pl_b = *pl;
 	}
 }
 
@@ -522,9 +540,11 @@ static uint64_t lvl_t_us;
 static bool     lvl_due;
 static int64_t  lvl_ms;
 
-static void level_seen(int32_t p, uint64_t t_us)
+static void level_seen(int32_t p, int32_t ripple, uint64_t t_us)
 {
-	if (lvl_last != INT32_MIN && abs(p - lvl_last) <= TRK_BAND) {
+	/* a rippling level's window means wander by up to half the ripple: that
+	 * is the same level, not a new one */
+	if (lvl_last != INT32_MIN && abs(p - lvl_last) <= MAX(TRK_BAND, ripple / 2)) {
 		return;
 	}
 	lvl_last = p;
@@ -586,29 +606,15 @@ void box_cmp_feed(const int16_t *scan, uint8_t mask, uint64_t t_us)
 		relearn_now();
 	}
 
-	int32_t x = scan[ain_ch];
-	/* armed, the band scales with the step, so ripple well inside it (a PWM
-	 * backlight, room light) does not stop the drift readings */
-	int32_t band = (state == ST_ARMED) ? MAX(TRK_BAND, (lev_hi - lev_lo) / 6) : TRK_BAND;
+	/* the stillness floor: armed, it scales with the step, so slow wander
+	 * well inside it does not stop the drift readings (the ripple itself is
+	 * allowed for by the tracker either way) */
+	int32_t floor = (state == ST_ARMED) ? MAX(TRK_BAND, (lev_hi - lev_lo) / 6) : TRK_BAND;
+	cmp_plateau_t pl;
 
-	if (!run_on || abs(x - run_ref) > band) {
-		run_on = true;
-		run_ref = x;
-		run_t0 = t_us;
-		run_sum = 0;
-		run_n = 0;
-	}
-	run_sum += x;
-	run_n++;
-	if (t_us - run_t0 >= TRK_SETTLE_US && run_n > 0) {
-		int32_t p = run_sum / run_n;
-
-		plateau(p);
-		level_seen(p, run_t0);
-		run_ref = p;                      /* follow slow drift within a plateau */
-		run_t0 = t_us;
-		run_sum = 0;
-		run_n = 0;
+	if (cmp_track_feed(&trk, scan[ain_ch], t_us, floor, &pl)) {
+		plateau(&pl);
+		level_seen(pl.mean, pl.max - pl.min, pl.t0);
 	}
 	k_spin_unlock(&lock, k);
 }
@@ -635,7 +641,9 @@ static int drift_pct(void)
 	if (state != ST_ARMED || dac_fixed >= 0 || step <= 0) {
 		return 0;
 	}
-	return (int) (((lev_lo + lev_hi) / 2 - thr_counts) * 100 / step);
+	/* against where the lock would put it now: the midpoint plus the
+	 * envelope bias it was locked with, so 0 at the lock */
+	return (int) (((lev_lo + lev_hi) / 2 + thr_bias - thr_counts) * 100 / step);
 }
 
 /* what was last published as state/cmp */
@@ -682,21 +690,29 @@ int box_cmp_status(char *buf, int sz, int force)
 		lo = lev_lo;
 		hi = lev_hi;
 	} else {
-		lo = n_seen >= 2 ? MIN(lev_a, lev_b) : (n_seen ? lev_a : 0);
-		hi = n_seen >= 2 ? MAX(lev_a, lev_b) : (n_seen ? lev_a : 0);
+		lo = n_seen >= 2 ? MIN(pl_a.mean, pl_b.mean) : (n_seen ? pl_a.mean : 0);
+		hi = n_seen >= 2 ? MAX(pl_a.mean, pl_b.mean) : (n_seen ? pl_a.mean : 0);
 	}
+	int32_t margin = lock_margin;
 	k_spin_unlock(&lock, k);
 
 	if (st <= ST_UNSUPPORTED) {
 		snprintf(buf, sz, "state %s", st_word[st]);
 	} else {
 		/* A 128-byte frame holds name + value <= 109, and a 16-char box name
-		 * leaves ~77 here: the console-only knobs appear only when changed.
-		 * The threshold is (dac + 1) * 4096 / 256 counts. */
+		 * leaves ~77 here: the console-only knobs appear only when changed
+		 * from the BOARD's default (through +127 a Teensy, whose default vref
+		 * is 1, always carried them). The threshold is (dac + 1) * 4096 / 256
+		 * counts. `margin` (+128, learned locks only) is the room between the
+		 * threshold and the nearer ripple extreme, in counts; negative = the
+		 * dark and light ripples overlap and the comparator will chatter. */
 		int n = snprintf(buf, sz, "state %s lo %d hi %d dac %u drift %d mismatch %u",
 				 st_word[st], (int) lo, (int) hi, CMP_DAC_TO_8BIT(dac_code), drift, n_mismatch);
 
-		if (n > 0 && n < sz && (vref_sel != 0 || hyst != 2)) {
+		if (n > 0 && n < sz && st == ST_ARMED && dac_fixed < 0) {
+			n += snprintf(buf + n, sz - n, " margin %d", (int) margin);
+		}
+		if (n > 0 && n < sz && (vref_sel != CMP_VREF_DEF || hyst != 2)) {
 			snprintf(buf + n, sz - n, " vref %u hyst %u", vref_sel, hyst);
 		}
 	}
@@ -775,15 +791,22 @@ void box_cmp_console(const char *args)
 				   (int) code_to_counts(dac_code), dac_code,
 				   dac_fixed >= 0 ? ", fixed" : "", (int) lev_lo, (int) lev_hi,
 				   drift_pct(), vref_sel, hyst);
+		if (dac_fixed < 0) {
+			box_console_printf("     margin %d counts to the nearer ripple extreme%s\n",
+					   (int) lock_margin,
+					   lock_margin < 0 ? " (OVERLAP: dark and light ripples cross)" : "");
+		}
 	} else {
 		if (n_seen == 0) {
 			box_console_printf("     learning: no level yet  vref%u  hyst %u\n", vref_sel, hyst);
 		} else if (n_seen == 1) {
-			box_console_printf("     learning: A %d, waiting for the other level"
-					   "  vref%u  hyst %u\n", (int) lev_a, vref_sel, hyst);
+			box_console_printf("     learning: A %d (%d..%d), waiting for the other level"
+					   "  vref%u  hyst %u\n", (int) pl_a.mean, (int) pl_a.min,
+					   (int) pl_a.max, vref_sel, hyst);
 		} else {
-			box_console_printf("     learning: A %d, B %d, waiting for the return to A"
-					   "  vref%u  hyst %u\n", (int) lev_a, (int) lev_b, vref_sel, hyst);
+			box_console_printf("     learning: A %d (%d..%d), B %d (%d..%d), waiting for the return to A"
+					   "  vref%u  hyst %u\n", (int) pl_a.mean, (int) pl_a.min, (int) pl_a.max,
+					   (int) pl_b.mean, (int) pl_b.min, (int) pl_b.max, vref_sel, hyst);
 		}
 	}
 	box_console_printf("     out %d  edges %u  plateaus %u  dac writes %u  relearns %u  mismatches %u\n",
