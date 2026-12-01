@@ -49,6 +49,9 @@ typedef struct {
 	/* Optional (+29): kind-based inbound for transports with a reader thread.
 	 * Absent -> box_uplink_poll2 adapts the legacy poll. */
 	int (*poll2)(uint8_t *buf, int max, int *len, uint64_t *arr_us);
+	/* Optional (+126): arrival marks for the bytes the last legacy poll
+	 * returned (box_net_usb_rx_marks). Absent -> no marks. */
+	int (*rx_marks)(uint16_t *end, uint64_t *us, int max);
 } box_uplink_if;
 
 /* Init every transport and select+connect the initial active uplink. 0 ok. */
@@ -74,6 +77,12 @@ int box_uplink_poll(uint8_t *buf, int max);
  * and *len; FRAME fills buf with one whole frame and *arr_us with its
  * arrival stamp (0 = transport could not stamp). */
 int box_uplink_poll2(uint8_t *buf, int max, int *len, uint64_t *arr_us);
+
+/* After box_uplink_poll2 returned BYTES: where each received chunk ends in
+ * those bytes and when it arrived (us 0 = unknown). 0 when the transport
+ * cannot say; the caller then stamps at processing time, as before +126.
+ * A caller must check the last end equals the BYTES length before use. */
+int box_uplink_rx_marks(uint16_t *end, uint64_t *us, int max);
 
 /* Send one frame out the active uplink; 0 ok, <0 if none active / send failed. */
 int box_uplink_send(const uint8_t *buf, int len);

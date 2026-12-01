@@ -5,6 +5,7 @@
 #include "box_net_usb.h"
 #include "box_usbd.h"
 #include "box_event.h"
+#include "box_gpio.h"                   /* box_gpio_now_us: inbound arrival stamps */
 
 #include <zephyr/kernel.h>
 #include <zephyr/drivers/uart.h>
@@ -28,6 +29,38 @@ static const struct device *console_dev;   /* cdc_acm_console: human CLI        
 RING_BUF_DECLARE(rx_rb, 64 * 128);
 RING_BUF_DECLARE(tx_rb, 64 * 128);
 
+/* ---- arrival stamps for inbound bytes (+126) ----
+ *
+ * A frame's arrival time used to be when the SERVICE LOOP framed it, which is
+ * up to a loop pass (measured to ~3.7 ms) after it landed. On USB the box's
+ * whole clock rides on that stamp -- each extio/clock tick is "dserv time T
+ * arrived at box time arr" -- and the tick filter, which follows late ticks a
+ * quarter of the way, settled the box clock ~1.3-1.8 ms behind dserv. Seen
+ * 2026-12-01 on the Teensy 4.1 phototrigger box over USB: comparator edges
+ * read that much earlier than the same monitor measured over PTP.
+ *
+ * So stamp each chunk HERE, as the CDC class hands it over, and keep
+ * (cumulative byte count at its end, time) per chunk. The poll then reports,
+ * for the bytes it returns, where each chunk ends and when it arrived
+ * (box_net_usb_rx_marks), and the loop frames chunk by chunk so a frame
+ * carries the arrival of its LAST byte. A chunk whose stamp could not be kept
+ * (stamp ring full: a flood the loop has not drained) is attributed to the
+ * next stamped chunk, i.e. reads LATER than it arrived -- the safe direction
+ * for a filter that trusts early ticks most. */
+#define RX_STAMPS 64
+static struct {
+	uint32_t end;                /* rx_in just after this chunk */
+	uint64_t us;                 /* box_gpio_now_us() as it was read */
+} rx_st[RX_STAMPS];
+static uint32_t rx_in;               /* ISR: bytes into rx_rb, ever (wraps) */
+static atomic_t rx_st_w;             /* ISR: stamps written, ever           */
+static atomic_t rx_st_r;             /* loop: stamps retired, ever          */
+static uint32_t rx_out;              /* loop: bytes handed out, ever        */
+#define RX_MARKS 8
+static uint16_t mk_end[RX_MARKS];    /* marks for the LAST poll's bytes     */
+static uint64_t mk_us[RX_MARKS];
+static int      mk_n;
+
 /* CDC-ACM data ISR: pump RX into rx_rb, drain tx_rb into the TX FIFO. */
 static void data_isr(const struct device *dev, void *user)
 {
@@ -35,9 +68,21 @@ static void data_isr(const struct device *dev, void *user)
 	while (uart_irq_update(dev), uart_irq_is_pending(dev)) {
 		if (uart_irq_rx_ready(dev)) {
 			uint8_t tmp[64];
+			uint64_t t = box_gpio_now_us();
 			int n = uart_fifo_read(dev, tmp, sizeof tmp);
 			if (n > 0) {
-				(void) ring_buf_put(&rx_rb, tmp, (uint32_t) n);
+				uint32_t put = ring_buf_put(&rx_rb, tmp, (uint32_t) n);
+
+				if (put) {
+					uint32_t w = (uint32_t) atomic_get(&rx_st_w);
+
+					rx_in += put;
+					if (w - (uint32_t) atomic_get(&rx_st_r) < RX_STAMPS) {
+						rx_st[w % RX_STAMPS].end = rx_in;
+						rx_st[w % RX_STAMPS].us  = t;
+						atomic_set(&rx_st_w, (atomic_val_t)(w + 1));
+					}
+				}
 				box_event_signal();   /* inbound frame bytes: wake the loop */
 			}
 		}
@@ -96,16 +141,73 @@ int box_net_usb_server_poll(uint8_t *buf, int max)
 {
 	static int prev_dtr;
 	int dtr = box_net_usb_reading();
+	mk_n = 0;
 	if (dtr && !prev_dtr) {                     /* host just opened the tty */
 		prev_dtr = dtr;
 		ring_buf_reset(&rx_rb);
+		rx_out = rx_in;                     /* the stamps go with the bytes */
+		atomic_set(&rx_st_r, atomic_get(&rx_st_w));
 		return BOX_NET_RESET;
 	}
 	prev_dtr = dtr;
 	if (max <= 0) {
 		return 0;
 	}
-	return (int) ring_buf_get(&rx_rb, buf, (uint32_t) max);
+	int n = (int) ring_buf_get(&rx_rb, buf, (uint32_t) max);
+
+	if (n <= 0) {
+		return n;
+	}
+
+	/* Mark where each stamped chunk ends within these n bytes. A chunk cut
+	 * by `max` marks the rest of this poll and stays for the next one. */
+	uint32_t from = rx_out;
+	uint32_t r = (uint32_t) atomic_get(&rx_st_r);
+	uint32_t w = (uint32_t) atomic_get(&rx_st_w);
+
+	rx_out += (uint32_t) n;
+	while (r != w && mk_n < RX_MARKS) {
+		uint32_t e = rx_st[r % RX_STAMPS].end;
+		uint64_t us = rx_st[r % RX_STAMPS].us;
+
+		if ((int32_t)(e - from) <= 0) {     /* wholly before: stale */
+			r++;
+			continue;
+		}
+		if ((int32_t)(e - rx_out) >= 0) {   /* covers the rest of this poll */
+			mk_end[mk_n] = (uint16_t) n;
+			mk_us[mk_n++] = us;
+			if (e == rx_out) {
+				r++;
+			}
+			break;
+		}
+		mk_end[mk_n] = (uint16_t)(e - from);
+		mk_us[mk_n++] = us;
+		r++;
+	}
+	atomic_set(&rx_st_r, (atomic_val_t) r);
+	if (mk_n == 0 || mk_end[mk_n - 1] != (uint16_t) n) {
+		/* bytes with no stamp left (marks full, or stamps dropped):
+		 * unknown arrival -- the caller falls back to processing time */
+		if (mk_n == RX_MARKS) {
+			mk_n--;
+		}
+		mk_end[mk_n] = (uint16_t) n;
+		mk_us[mk_n++] = 0;
+	}
+	return n;
+}
+
+int box_net_usb_rx_marks(uint16_t *end, uint64_t *us, int max)
+{
+	int k = mk_n < max ? mk_n : max;
+
+	for (int i = 0; i < k; i++) {
+		end[i] = mk_end[i];
+		us[i]  = mk_us[i];
+	}
+	return k;
 }
 
 /* ---- send-cost instrumentation (mirrors box_net_eth.c) ----

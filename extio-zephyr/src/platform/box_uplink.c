@@ -77,6 +77,7 @@ static const box_uplink_if uplink_usb = {
 	.connect = u_usb_connect, .connected = u_usb_connected,
 	.poll = u_usb_poll, .send = u_usb_send, .send_stream = u_usb_send_stream,
 	.self_register = u_usb_register,
+	.rx_marks = box_net_usb_rx_marks,       /* +126: arrival stamps for USB frames */
 };
 
 /* ---- BLE PERIPHERAL: the radio IS the uplink ----
@@ -712,6 +713,15 @@ int box_uplink_poll2(uint8_t *buf, int max, int *len, uint64_t *arr_us)
 #endif
 	k_mutex_unlock(&uplink_lock);
 	return kind;
+}
+
+int box_uplink_rx_marks(uint16_t *end, uint64_t *us, int max)
+{
+	k_mutex_lock(&uplink_lock, K_FOREVER);
+	int k = (active && active->rx_marks) ? active->rx_marks(end, us, max) : 0;
+
+	k_mutex_unlock(&uplink_lock);
+	return k;
 }
 
 int box_uplink_send(const uint8_t *buf, int len)

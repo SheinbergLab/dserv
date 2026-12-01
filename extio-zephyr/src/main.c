@@ -1773,10 +1773,15 @@ static int fast_msg(const dserv_msg_t *m, const char *leaf, uint64_t arr_us)
 #endif
 		if (!ptp_held) {
 			if (!hw && clock_ticks_live()) {
-				/* a sw anchor among live ticks is one more tick: a
-				 * raw snap here would throw the filter's estimate
-				 * away for one frame's latency at the obs start */
-				box_clock_tick(&boxclk, m->timestamp, anchor_box);
+				/* +126: live ticks OWN the clock; this frame does not
+				 * touch it. Its stamp is when the obs began IN DSERV
+				 * (usbio forwards [dservTimestamp]), so dserv's own
+				 * dispatch delay rides in its latency, unlike a tick,
+				 * stamped just before its write. Fed to the filter as
+				 * "one more tick" (+116) it pulled the clock late at
+				 * every obs start: on 2026-12-01 the first edge of each
+				 * trial read up to ~2 ms early with sd 0.28 ms, against
+				 * sd ~0.1 ms for edges later in the trial. */
 			} else {
 				box_clock_sync(&boxclk, m->timestamp, anchor_box, hw);
 			}
@@ -3764,7 +3769,32 @@ int main(void)
 			 * (framer + dispatch + GPIO write). Completes the inbound
 			 * split alongside wake_us / recv_us in box_net_eth.c. */
 			uint32_t d0 = k_cycle_get_32();
-			dserv_framer_feed(&rx_framer, rx, (uint32_t) rlen, on_usb_frame, NULL);
+			/* +126: frame chunk by chunk, each with the time it
+			 * ARRIVED (box_net_usb.c), so a frame completed by a
+			 * chunk carries that chunk's stamp into on_usb_frame
+			 * via dispatch_arr_us -- not the processing time. */
+			uint16_t mend[8];
+			uint64_t mus[8];
+			int nm = box_uplink_rx_marks(mend, mus, 8);
+
+			if (nm > 0 && mend[nm - 1] == (uint16_t) rlen) {
+				uint16_t off = 0;
+
+				for (int i = 0; i < nm; i++) {
+					if (mend[i] <= off) {
+						continue;
+					}
+					dispatch_arr_us = mus[i];
+					dserv_framer_feed(&rx_framer, rx + off,
+							  (uint32_t)(mend[i] - off),
+							  on_usb_frame, NULL);
+					off = mend[i];
+				}
+				dispatch_arr_us = 0;
+			} else {
+				dserv_framer_feed(&rx_framer, rx, (uint32_t) rlen,
+						  on_usb_frame, NULL);
+			}
 			uint32_t dd = k_cyc_to_us_floor32(k_cycle_get_32() - d0);
 			disp_last_us = dd;
 			if (dd > disp_max_us) {

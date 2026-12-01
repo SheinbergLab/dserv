@@ -26,6 +26,13 @@ int box_net_usb_init(int with_data_pipe);
  * BOX_NET_RESET the pass the host opens the data tty (partial frame is stale). */
 int box_net_usb_server_poll(uint8_t *buf, int max);
 
+/* Arrival marks for the bytes the LAST box_net_usb_server_poll returned, in
+ * order: end[i] is the offset just past the bytes of one received chunk and
+ * us[i] its box_gpio_now_us() arrival (0 = not stamped); the last end equals
+ * the poll's byte count. Returns the number of marks (0 after a poll that
+ * returned nothing). See box_net_usb.c for why this exists (+126). */
+int box_net_usb_rx_marks(uint16_t *end, uint64_t *us, int max);
+
 /* Publish one frame (box -> host), all-or-nothing: enqueued only if the TX ring
  * has room for the whole frame (never a partial frame on the wire). 0 ok, <0 if
  * the host isn't draining or the ring is full (best-effort drop). */
