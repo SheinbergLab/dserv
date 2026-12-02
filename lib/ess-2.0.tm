@@ -510,6 +510,16 @@ oo::class create System {
             proc stim_init   {} {}
             proc stim_deinit {} {}
 
+            # Background to black on every load, after the outgoing
+            # stim_deinit and before the new script is sourced. stim2's
+            # background is one global setting nothing else resets, so a
+            # protocol that never sets one would otherwise draw on whatever
+            # the previous protocol left. A protocol with a background of its
+            # own sets it in its stim_init (or, when its variants differ, in
+            # each variant's init); screen_snapshot records the result as
+            # ess/screen_bg.
+            catch { setBackground 0 0 0 }
+
             # Clean slate on every system/protocol load: a prior system may
             # have left dispatch callbacks (::dsCmds), cached values (::dsVals),
             # and server-side forward matches behind in this persistent stim
