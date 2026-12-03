@@ -460,6 +460,15 @@
   var plans = {};      // profile -> /setup/plan (no ?with: add-on deps are in the set already)
   var planErr = '';
 
+  // What the chosen profile declares, from the inlined list: whether it
+  // follows a rig's display (?mirror=) and whether it syncs scripts itself.
+  function prof() {
+    for (var i = 0; i < PROFILES.length; i++) if (PROFILES[i].name === S.profile) return PROFILES[i];
+    return {};
+  }
+  function profMirror() { return prof().stimMode === 'mirror'; }
+  function profScripts() { return !!prof().scripts; }
+
   function setupCommand(warn, does) {
     var plan = plans[S.profile];
     var addonIds = plan ? plan.addons.map(function (a) { return a.id; }) : [];
@@ -469,7 +478,9 @@
     if (withIds.length) qs.push('with=' + withIds.join(','));
     var parts = [];
     var mirrorOK = S.mirror && RE.host.test(S.mirror);
-    if (S.profile === 'mirror' && S.mirror) {
+    var isMirror = profMirror(), ps = profScripts();
+    var sync = S.scripts || ps;
+    if (isMirror && S.mirror) {
       if (mirrorOK) qs.push('mirror=' + S.mirror);
       else warn.push({ err: true, text: 'The rig is a host name or address: letters, digits, dots, colons and dashes.' });
     }
@@ -482,8 +493,8 @@
       if (RE.wg.test(S.wg)) flags.push([P('--workgroup ' + sq(S.wg))]);
       else warn.push({ err: true, text: 'A workgroup name is letters, digits, \u201c.\u201d, \u201c_\u201d and \u201c-\u201d.' });
     }
-    if (S.scripts) {
-      flags.push([P('--scripts')]);
+    if (sync) {
+      if (!ps) flags.push([P('--scripts')]);
       if (S.user) {
         if (RE.user.test(S.user)) flags.push([P('--user ' + sq(S.user))]);
         else warn.push({ err: true, text: 'That account name will not resolve.' });
@@ -505,10 +516,10 @@
       flags.forEach(function (f) { parts.push(P(' ')); parts.push.apply(parts, f); });
     }
 
-    if (S.profile === 'mirror' && !S.mirror) {
+    if (isMirror && !S.mirror) {
       warn.push({ text: 'No rig named: fine on a re-run (the box keeps its rig), but a new mirror needs one.' });
     }
-    if (S.scripts && !S.wg) {
+    if (sync && !S.wg) {
       warn.push({ text: 'Scripts with no workgroup come from the box\u2019s own' +
         (plan && plan.workgroup ? '.' : ': a new box has none, so name one above.') });
     } else if (!S.wg && !(plan && plan.workgroup)) {
@@ -538,9 +549,13 @@
       ? 'Declares workgroup <strong>' + esc(S.wg) + '</strong> and registers the box there.'
       : 'Keeps the box\u2019s own workgroup; a box with none ' +
         (plan && plan.workgroup ? 'joins this registry\u2019s default, <strong>' + esc(plan.workgroup) + '</strong>.' : 'joins none.') });
-    does.push({ html: S.scripts
-      ? 'Pulls the workgroup\u2019s ESS scripts into <code>' + esc((S.sp || '~' + (S.user || '') + '/systems') + '/ess') + '</code>; registry copy wins.'
+    does.push({ html: sync
+      ? 'Pulls the workgroup\u2019s ESS scripts into <code>' + esc((S.sp || '~' + (S.user || '') + '/systems') + '/ess') + '</code>; registry copy wins.' +
+        (ps ? ' This box type always does (<code>--skip-scripts</code> opts out).' : '')
       : 'Leaves ESS scripts alone (a fresh box gets the stock tree).' });
+    if (ps && plan && plan.install.some(function (c) { return c.id === 'dserv'; })) {
+      does.push({ html: 'Serves as a <strong>compute host</strong>: point the rig\u2019s <code>ess compute_host</code> (settings gear) at this box.' });
+    }
     does.push({ html: {
       keep: 'Keeps the declared time role, if any.',
       none: 'Clears the declared time role.'
@@ -803,8 +818,13 @@
   }
 
   function syncConditional() {
-    $('mirror-field').hidden = S.profile !== 'mirror';
-    $('scripts-more').hidden = !S.scripts;
+    $('mirror-field').hidden = !profMirror();
+    // A profile whose tree belongs to the registry (companion) syncs anyway:
+    // show it ticked and fixed; --skip-scripts is the command-line opt-out.
+    var ps = profScripts();
+    $('scripts').checked = S.scripts || ps;
+    $('scripts').disabled = ps;
+    $('scripts-more').hidden = !(S.scripts || ps);
     roleField(S.tr, 'tra-field', 'tra-label', 'tra');
     roleField(S.ctr, 'c-tra-field', 'c-tra-label', 'c-tra');
     $('tr-hint').textContent = {

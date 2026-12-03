@@ -47,6 +47,16 @@ type BootstrapProfile struct {
 	// (a server): stim2.service disabled, nothing in its place. Empty means
 	// the cage default, fullscreen via systemd.
 	StimMode string `json:"stimMode,omitempty"`
+
+	// Scripts means the box's ESS systems tree BELONGS to the registry: the
+	// workgroup's scripts are synced by default (--skip-scripts opts out),
+	// where every other profile leaves the tree alone unless --scripts asks.
+	// A compute host is the case: a rig offloads generation to it by
+	// remoteEval into its ess, which runs the chain/planko modules from its
+	// OWN tree -- and a stale copy is refused (crc check) and the rig falls
+	// back to computing locally. Nobody edits scripts on such a box, so the
+	// sync's "registry copy wins" is exactly right there.
+	Scripts bool `json:"scripts,omitempty"`
 }
 
 // BootstrapConfig holds parameters for generating the bootstrap script
@@ -64,6 +74,7 @@ type BootstrapConfig struct {
 	StimMode         string // "" = cage default (fullscreen service); "windowed" = dev
 	TimeRole         string // ?time_role= seed for TIME_ROLE; whitelist-validated
 	MirrorRig        string // ?mirror= seed for MIRROR_RIG (a host); validated
+	SyncScripts      bool   // the profile syncs scripts by default (BootstrapProfile.Scripts)
 
 	// With is the optional add-ons this run opts the box into (?with=, plus
 	// any optional component a ?components= list names), space-separated,
@@ -174,6 +185,22 @@ var defaultProfiles = []BootstrapProfile{
 		StimMode:    "headless",
 	},
 	{
+		// A machine sitting beside a rig, out of its hot path, doing two
+		// jobs for it: the compute host the rig's `ess compute_host` names
+		// (board/world generation by remoteEval into THIS box's ess, which
+		// is why dserv is here and why the scripts sync by default), and a
+		// live mirror of the rig's display (?mirror=RIG, as the mirror
+		// profile). The mirror's stim2 is on ports 5610-5613, so it never
+		// meets this box's own ess, which talks to stim2 only on demand.
+		// Pointing the rig at it is the rig's setting, not this box's.
+		Name:        "companion",
+		Title:       "Rig companion",
+		Description: "Compute host + live mirror for a rig (dserv + dlsh + stim2 mirror; ?mirror=RIG, scripts synced)",
+		Components:  []string{"dserv", "dlsh", "stim2", "dlsh-interp"},
+		StimMode:    "mirror",
+		Scripts:     true,
+	},
+	{
 		Name:        "minimal",
 		Title:       "Minimal",
 		Description: "Minimal install (dserv + dlsh, agent only)",
@@ -247,6 +274,18 @@ func (a *Agent) profileStimMode(profileName string) string {
 		}
 	}
 	return ""
+}
+
+// profileScripts reports whether this profile syncs the workgroup's scripts
+// by default. Unknown profiles and ?components= runs do not: syncing unzips
+// over the tree, so it is only ever the default where the profile says so.
+func (a *Agent) profileScripts(profileName string) bool {
+	for _, p := range a.getProfiles() {
+		if strings.EqualFold(p.Name, profileName) {
+			return p.Scripts
+		}
+	}
+	return false
 }
 
 // getProfiles returns the active profile list.
@@ -411,7 +450,11 @@ SYSTEMS_PATH=""
 SYSTEMS_PATH_EXPLICIT=false
 DRY_RUN=false
 SKIP_AGENT=false
-SYNC_SCRIPTS=false
+# Off unless asked (--scripts), except on a profile whose tree belongs to the
+# registry (a compute host: PROFILE_SCRIPTS), where --skip-scripts opts out.
+PROFILE_SCRIPTS={{if .SyncScripts}}true{{else}}false{{end}}
+SYNC_SCRIPTS=$PROFILE_SCRIPTS
+SKIP_SCRIPTS=false
 SCRIPTS_ONLY=false
 REINSTALL=false
 ESS_USER_ARG=""
@@ -431,9 +474,14 @@ while [[ $# -gt 0 ]]; do
         --skip-scripts)
             # The old default synced a workgroup's scripts over ~/systems/ess
             # unless this flag said not to. The default flipped: a fresh box
-            # runs the stock tree (blinky) and syncs nothing, so this flag is
-            # now redundant -- accepted so old runbooks keep working.
-            echo "note: --skip-scripts is the default now (use --scripts to sync)"
+            # runs the stock tree (blinky) and syncs nothing, so on most
+            # profiles this flag is redundant -- accepted so old runbooks keep
+            # working. On a profile that syncs by default it opts out.
+            if $PROFILE_SCRIPTS; then
+                SKIP_SCRIPTS=true
+            else
+                echo "note: --skip-scripts is the default now (use --scripts to sync)"
+            fi
             shift ;;
         --reinstall)   REINSTALL=true; shift ;;
         --help|-h)
@@ -447,7 +495,7 @@ while [[ $# -gt 0 ]]; do
             echo "                       \"grandmaster IFACE\" | \"client IFACE\" |"
             echo "                       \"ntp-client SERVER\" (quote role+arg together;"
             echo "                       re-runs preserve it; \"none\" clears it)"
-            echo "  --mirror HOST        mirror profile: the rig (its dserv host) whose"
+            echo "  --mirror HOST        mirror/companion: the rig (its dserv host) whose"
             echo "                       display this box shows (also ?mirror=HOST;"
             echo "                       re-runs keep the rig already set)"
             echo "  --workgroup NAME     Workgroup name. Given, it is DECLARED on the box"
@@ -478,7 +526,8 @@ while [[ $# -gt 0 ]]; do
             echo "                       makes switching a re-run of the other pair:"
             echo "                         --scripts-only --workgroup a --systems-path ~/systems-a"
             echo "                         --scripts-only --workgroup b --systems-path ~/systems-b"
-            echo "  --skip-scripts       (deprecated) the default now; accepted, inert"
+            echo "  --skip-scripts       Don't sync on a profile that syncs by default"
+            echo "                       (companion); elsewhere the default, inert"
             echo "  --reinstall          Reinstall components even when already at the"
             echo "                       target version (repairs a broken install)"
             echo "  --help               Show this help"
@@ -489,6 +538,9 @@ while [[ $# -gt 0 ]]; do
             echo "  stim      Display box only (stim2 + dlsh, no dserv)"
             echo "  mirror    Live mirror of a rig's display (?mirror=RIG)"
             echo "  server    Data server (stim2 installed for trial clips, no display)"
+            echo "  companion Compute host + live mirror beside a rig (?mirror=RIG;"
+            echo "            syncs the workgroup's scripts; point the rig's"
+            echo "            ess compute_host at this box)"
             echo "  minimal   Minimal install (dserv + dlsh)"
             echo ""
             echo "Add-ons (set via URL, e.g. /setup?profile=server&with=stim2-render):"
@@ -498,6 +550,11 @@ while [[ $# -gt 0 ]]; do
         *) echo "Unknown option: $1"; exit 1 ;;
     esac
 done
+# After the loop, so the order of flags does not matter. --scripts-only is
+# asking for nothing BUT the sync, so it wins over an opt-out.
+if $SKIP_SCRIPTS && ! $SCRIPTS_ONLY; then
+    SYNC_SCRIPTS=false
+fi
 
 # ============ Helpers ============
 
@@ -893,7 +950,10 @@ check_root() {
             # is silently dropped -- and dropping these would silently NOT
             # sync the scripts someone explicitly asked for.
             $SCRIPTS_ONLY         && fwd+=(--scripts-only)
-            $SYNC_SCRIPTS && ! $SCRIPTS_ONLY && fwd+=(--scripts)
+            $SYNC_SCRIPTS && ! $SCRIPTS_ONLY && ! $PROFILE_SCRIPTS && fwd+=(--scripts)
+            # The re-fetched script carries the profile's default again, so
+            # an opt-out must ride along or the root run would sync anyway.
+            $SKIP_SCRIPTS         && fwd+=(--skip-scripts)
             $REINSTALL            && fwd+=(--reinstall)
 
             # Re-fetch into a variable and CHECK IT, rather than substituting
@@ -1679,6 +1739,12 @@ step_sync_scripts() {
         return
     fi
 
+    if ! $SYNC_SCRIPTS && $PROFILE_SCRIPTS; then
+        warn "ESS scripts not synced (--skip-scripts): a ${PROFILE} box computes for a"
+        warn "rig from its OWN tree, and a stale one is refused. Sync before use:"
+        warn "  curl -sSL ${REGISTRY_URL}/setup | sudo bash -s -- --scripts-only --workgroup NAME"
+        return
+    fi
     if ! $SYNC_SCRIPTS; then
         info "ESS scripts not synced (the default): this box runs the stock"
         info "systems tree (blinky). Pull a workgroup's scripts any time with:"
@@ -2316,6 +2382,10 @@ main() {
         ok "Scripts:   stock tree (blinky); join a workgroup any time:"
         ok "           curl -sSL ${REGISTRY_URL}/setup | sudo bash -s -- --scripts-only --workgroup NAME"
     fi
+    # A compute host is used by the rig, not by itself: the rig names it.
+    if $PROFILE_SCRIPTS && has_component dserv; then
+        ok "Compute:   on the rig, set ess compute_host to $(hostname) (settings gear)"
+    fi
     ok "Log:       ${LOG_FILE}"
     echo ""
 }
@@ -2336,7 +2406,7 @@ func init() {
 //   components - explicit comma-separated component IDs (overrides profile)
 //   workgroup  - the script's default workgroup (the --workgroup flag DECLARES one)
 //   with       - optional add-ons to install now (stim2-render)
-//   mirror     - the rig a mirror-profile box shows
+//   mirror     - the rig a mirror- or companion-profile box shows
 //   time_role  - declared time role ("client eth0"); --time-role overrides
 //
 // GET /setup/plan takes the same parameters and reports, as JSON, what the
@@ -2400,6 +2470,7 @@ func (a *Agent) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		StimMode:         res.StimMode,
 		TimeRole:         res.TimeRole,
 		MirrorRig:        res.MirrorRig,
+		SyncScripts:      res.Scripts,
 		With:             strings.Join(res.With, " "),
 
 		ExplicitComponents: res.Explicit,
@@ -2424,6 +2495,7 @@ type bootstrapResolution struct {
 	StimMode   string
 	TimeRole   string
 	MirrorRig  string
+	Scripts    bool        // the profile syncs the workgroup's scripts by default
 	Explicit   string      // raw ?components=, empty when provisioning by profile
 	Components []Component // the roster the box gets, add-ons riding along included
 	With       []string    // optional add-ons this run installs
@@ -2539,6 +2611,7 @@ func (a *Agent) resolveBootstrap(q url.Values) (*bootstrapResolution, error) {
 		StimMode:   a.profileStimMode(profileName),
 		TimeRole:   timeRole,
 		MirrorRig:  mirrorRig,
+		Scripts:    explicitComponents == "" && a.profileScripts(profileName),
 		Explicit:   explicitComponents,
 		Components: components,
 		With:       with,
@@ -2578,6 +2651,7 @@ type setupPlan struct {
 	Workgroup string               `json:"workgroup,omitempty"`
 	Mirror    string               `json:"mirror,omitempty"`
 	TimeRole  string               `json:"timeRole,omitempty"`
+	Scripts   bool                 `json:"scripts"` // syncs the workgroup's scripts unless --skip-scripts
 	Install   []setupPlanComponent `json:"install"` // installed and kept current
 	Addons    []setupPlanComponent `json:"addons"`  // optional add-ons this box can have
 	Retire    []string             `json:"retire"`  // units turned off if present
@@ -2605,6 +2679,7 @@ func (a *Agent) handleSetupPlan(w http.ResponseWriter, r *http.Request) {
 		Workgroup: res.Workgroup,
 		Mirror:    res.MirrorRig,
 		TimeRole:  res.TimeRole,
+		Scripts:   res.Scripts,
 		Install:   []setupPlanComponent{},
 		Addons:    []setupPlanComponent{},
 		Retire:    res.Retire,
