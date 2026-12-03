@@ -237,6 +237,17 @@ type SystemInfo struct {
 	Arch     string `json:"arch"`
 	Uptime   string `json:"uptime,omitempty"`
 	LoadAvg  string `json:"loadAvg,omitempty"`
+
+	// Kernel is the running release (uname -r). KernelBuilt is the last
+	// YYYY-MM-DD in /proc/version, which Debian and Raspberry Pi OS kernel
+	// packages print; KernelAgeDays is how many days ago that was. Both stay
+	// empty when the version string has no date in that form.
+	Kernel        string `json:"kernel,omitempty"`
+	KernelBuilt   string `json:"kernelBuilt,omitempty"`
+	KernelAgeDays *int   `json:"kernelAgeDays,omitempty"`
+	// AptAvailable is true when apt-get is on PATH. The panel offers the OS
+	// check button only then.
+	AptAvailable bool `json:"aptAvailable"`
 }
 
 type ReleaseInfo struct {
@@ -341,6 +352,11 @@ type Agent struct {
 	meshCache   []*MeshNode
 	meshUpdated time.Time
 	meshMu      sync.RWMutex
+
+	// One apt-get at a time. A check and an upgrade share the dpkg lock, and
+	// a second click must not start another one.
+	osMu   sync.Mutex
+	osBusy bool
 }
 
 // WebSocket types
@@ -1433,6 +1449,17 @@ func (a *Agent) getSystemInfo() SystemInfo {
 				info.LoadAvg = strings.Join(parts[:3], " ")
 			}
 		}
+		if data, err := os.ReadFile("/proc/version"); err == nil {
+			rel, built, age, ok := parseProcVersion(string(data), time.Now())
+			info.Kernel = rel
+			if ok {
+				info.KernelBuilt = built
+				info.KernelAgeDays = &age
+			}
+		}
+	}
+	if _, err := exec.LookPath("apt-get"); err == nil {
+		info.AptAvailable = true
 	}
 	return info
 }
@@ -2613,6 +2640,22 @@ func (a *Agent) handleWSMessage(msg WSMessage) WSResponse {
 			time.Sleep(500 * time.Millisecond)
 			exec.Command("sudo", "systemctl", "restart", a.selfService).Run()
 		}()
+
+	case "os_check":
+		if err := a.startOSCheck(); err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Success = true
+		resp.Data = map[string]string{"status": "started"}
+
+	case "os_upgrade":
+		if err := a.startOSUpgrade(); err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Success = true
+		resp.Data = map[string]string{"status": "started"}
 	}
 
 	return resp
