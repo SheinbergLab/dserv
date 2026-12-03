@@ -258,19 +258,33 @@ footer {
 .os-modal-actions .panel-btn,
 .os-modal-actions .component-btn { flex: 1; padding: 10px 16px; font-size: 13px; }
 .os-log-card { width: min(640px, 100%); }
-.os-reboot-note { color: #fbbf24 !important; margin-top: 8px; }
+.os-review-card { width: min(620px, 100%); max-height: 85vh; overflow: auto; }
+.os-warn-text { color: #fbbf24 !important; margin-top: 8px; }
+.os-pkgs { width: 100%; margin-top: 12px; border-collapse: collapse; font-size: 12px; }
+.os-pkgs th { text-align: left; color: #71767b; font-weight: 500; padding: 4px 6px; border-bottom: 1px solid #2f3336; }
+.os-pkgs td { padding: 4px 6px; border-bottom: 1px solid #1e2a36; font-family: 'SF Mono', Monaco, monospace; word-break: break-all; }
+.os-pkgs tr.os-noted td { background: #1c2530; }
+.os-link { background: none; border: none; color: #60a5fa; cursor: pointer; font-size: 12px; padding: 8px 0 0; }
+/* The OS packages section: one row per fact, a button on the right. */
+.os-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; color: #e7e9ea; padding: 6px 0; line-height: 1.4; }
+.os-row code { font-size: 12px; color: #a0aec0; }
+.os-row-btn { flex: none; padding: 6px 14px; font-size: 12px; margin-top: 0; }
+.os-dim, .os-row.os-dim { color: #71767b; font-size: 12px; }
+.os-ok { color: #34d399; }
+.os-row.os-warn { color: #fbbf24; }
+.os-row.os-bad { color: #f87171; }
+.os-note { display: inline-block; font-size: 10px; font-family: -apple-system, sans-serif; padding: 1px 6px; border-radius: 8px; background: #2f3336; color: #a0aec0; vertical-align: 1px; }
+.os-note-kernel, .os-note-firmware { background: #3d2e1a; color: #fbbf24; }
+.os-note-graphics, .os-note-timing { background: #1a2e3d; color: #60a5fa; }
+.os-note-system, .os-note-tcl { background: #2e1a3d; color: #c084fc; }
 #os-log-body {
     margin-top: 12px; max-height: 50vh; overflow: auto;
     background: #0d1117; border-radius: 6px; padding: 12px;
     font-size: 12px; line-height: 1.4; white-space: pre-wrap; word-break: break-word;
     font-family: 'SF Mono', Monaco, monospace; color: #e7e9ea;
 }
-/* Kernel, its build day, and the check button share the right-hand cell
-   of the System grid, stacked. flex:none keeps the button from growing
-   to fill the cell (panel-btn defaults to flex:1). */
+/* Kernel and its build day share the right-hand cell of the System grid. */
 .os-kernel-col { display: flex; flex-direction: column; gap: 12px; align-self: start; }
-.os-check-btn { width: 100%; margin-top: 0; flex: none; }
-.os-check-btn.component-btn { padding: 10px 16px; font-size: 13px; font-weight: 500; }
 .service-status { display: inline-flex; padding: 4px 12px; border-radius: 12px; font-size: 12px; font-weight: 500; }
 .service-status.active { background: #1a3d2e; color: #34d399; }
 .service-status.inactive { background: #3d1a1a; color: #f87171; }
@@ -478,22 +492,21 @@ body.solo .agent-panel {
         </div>
         <div class="panel-content" id="panel-content"></div>
     </div>
-    <div class="os-modal" id="os-confirm" hidden>
-        <div class="os-modal-card">
-            <h3>Update the operating system?</h3>
-            <p>This can take several minutes. The machine reboots afterward only if a new kernel was installed or a package asked for a reboot. Otherwise it keeps running.</p>
+    <div class="os-modal" id="os-review" hidden>
+        <div class="os-modal-card os-review-card">
+            <div id="os-review-body"></div>
             <div class="os-modal-actions">
-                <button class="panel-btn secondary" onclick="app.osCancelConfirm()">Cancel</button>
-                <button class="component-btn update" onclick="app.osUpgrade()">Update</button>
+                <button class="panel-btn secondary" onclick="app.osCancelReview()">Cancel</button>
+                <button class="component-btn update" onclick="app.osUpgrade()">Install updates</button>
             </div>
         </div>
     </div>
     <div class="os-modal" id="os-log" hidden>
         <div class="os-modal-card os-log-card">
-            <h3 id="os-log-title">Operating system update</h3>
-            <p class="os-reboot-note" id="os-log-note">If a reboot is needed, it happens automatically when this finishes.</p>
+            <h3>OS package upgrade</h3>
+            <p>Runs on the box as <code>dserv-os-upgrade</code>: closing this window does not stop it, and nothing reboots by itself.</p>
             <pre id="os-log-body"></pre>
-            <div class="os-modal-actions" id="os-log-actions" hidden>
+            <div class="os-modal-actions">
                 <button class="panel-btn secondary" onclick="app.osCloseLog()">Close</button>
             </div>
         </div>
@@ -514,7 +527,8 @@ body.solo .agent-panel {
              this.panelStatus = null;
              this.panelComponents = [];
              this.installWorkflow = null; // Track multi-step install progress
-             this.osState = 'idle'; // idle | checking | none | available | upgrading
+             this.osPending = null; // 'check' | 'upgrade' between a click and the agent's answer
+             this.osError = '';     // the last check's failure, until the next
 
              // Deep link: ?manage=<nodeId|local> opens that node's management
              // panel straight away; &solo=1 drops the directory so the window
@@ -896,7 +910,8 @@ body.solo .agent-panel {
              this.panelStatus = null;
              this.panelComponents = [];
              this.installWorkflow = null;
-             this.osState = 'idle';
+             this.osPending = null;
+             this.osError = '';
              this.osHideDialogs();
              this.el.panelTitle.textContent = node.name || node.id;
              this.el.panelOverlay.classList.add('open');
@@ -1037,35 +1052,7 @@ body.solo .agent-panel {
 		 this.failInstallWorkflow(msg.error);
 		 this.showToast('Install failed: ' + msg.error, 'error'); 
              }
-             else if (msg.type === 'os_check_response') {
-		 if (msg.error) this.osCheckFailed(msg.error);
-             }
-             else if (msg.type === 'os_check_result') {
-		 if (msg.error || !msg.success) this.osCheckFailed(msg.error || 'Check failed');
-		 else this.osCheckDone(msg.data?.updates || 0);
-             }
-             else if (msg.type === 'os_upgrade_response') {
-		 if (msg.error) {
-                     this.osState = 'available';
-                     this.renderPanel();
-                     this.osLogLine(msg.error);
-                     this.osShowLogClose();
-		 }
-             }
-             else if (msg.type === 'os_upgrade_output') {
-		 if (msg.data?.line) this.osLogLine(msg.data.line);
-             }
-             else if (msg.type === 'os_upgrade_error') {
-		 this.osState = 'available';
-		 this.renderPanel();
-		 this.osLogLine(msg.error || 'Upgrade failed');
-		 this.osShowLogClose();
-             }
-             else if (msg.type === 'os_upgrade_done') {
-		 this.osState = 'idle';
-		 this.renderPanel();
-		 this.osShowLogClose();
-             }
+             else if (msg.type?.startsWith('os_')) this.handleOSMsg(msg);
 	 }
 	 
 	 // Build dependency graph from components
@@ -1142,6 +1129,7 @@ body.solo .agent-panel {
 			 ${this.renderDservRunning(d, comps)}
                      </div>
 		 </div>
+		 ${this.renderOSSection(s.os)}
 		 <div class="panel-section">
                      <div class="panel-section-title">
 			 <span>Software</span>
@@ -1671,14 +1659,12 @@ body.solo .agent-panel {
 		 .catch(()=>this.showToast('Reboot failed','error')); 
 	 }
 
-	 // Right-hand cell of the System grid: kernel, the build day under it,
-	 // and the check button under that. One cell so Built does not wrap
-	 // into the left column beside Profile.
+	 // Right-hand cell of the System grid: kernel and the build day under it.
+	 // One cell so Built does not wrap into the left column beside Profile.
 	 renderKernelColumn(sys) {
              const kernel = this.renderKernelRows(sys);
-             const button = this.renderOSButton(sys);
-             if (!kernel && !button) return '';
-             return `<div class="os-kernel-col">${kernel}${button}</div>`;
+             if (!kernel) return '';
+             return `<div class="os-kernel-col">${kernel}</div>`;
 	 }
 
 	 // Kernel release plus the build day from /proc/version. Shown on Linux
@@ -1698,86 +1684,164 @@ body.solo .agent-panel {
 		 <div class="panel-info-item"><div class="label">Built</div><div class="value">${built}</div></div>`;
 	 }
 
-	 // Hidden where apt-get is not installed. "No new updates" stays
-	 // clickable so a later check is one more press.
-	 renderOSButton(sys) {
-             if (!sys?.aptAvailable) return '';
-             if (this.osState === 'checking') {
-		 return `<button class="panel-btn secondary os-check-btn" disabled>Checking…</button>`;
+	 // ---- OS packages (osupdate.go) ----
+	 //
+	 // What the section shows comes from the status payload (s.os): the
+	 // agent's last check, an upgrade running or failed in its own unit, and
+	 // why a reboot is needed. osPending only bridges a click and the
+	 // agent's answer. Nothing here reboots: the upgrade never does, and the
+	 // reboot line uses the agent's own reboot (which --allow-reboot gates).
+
+	 osRunning(os) { return this.osPending || os?.running || ''; }
+
+	 osAgo(iso) {
+             const t = Date.parse(iso || '');
+             if (!t) return '';
+             const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+             if (m < 1) return 'just now';
+             if (m < 60) return `${m} min ago`;
+             const h = Math.round(m / 60);
+             if (h < 48) return `${h} h ago`;
+             return `${Math.round(h / 24)} days ago`;
+	 }
+
+	 osNoted(pkgs) {
+             const notes = [];
+             (pkgs || []).forEach(p => { if (p.note && !notes.includes(p.note)) notes.push(p.note); });
+             return notes;
+	 }
+
+	 renderOSSection(os) {
+             if (!os) return '';
+             const running = this.osRunning(os);
+             const btn = running
+		   ? `<button class="component-btn" disabled>${running === 'upgrade' ? 'Upgrading…' : 'Checking…'}</button>`
+		   : `<button class="component-btn" onclick="app.osCheck()">Check now</button>`;
+             return `<div class="panel-section">
+		 <div class="panel-section-title"><span>OS packages</span>${btn}</div>
+		 <div id="panel-os">${this.renderOS(os)}</div>
+             </div>`;
+	 }
+
+	 renderOS(os) {
+             const rows = [];
+             const running = this.osRunning(os);
+             if (os.reboot) {
+		 rows.push(`<div class="os-row os-warn"><span><strong>Reboot needed:</strong> ${this.esc(os.reboot)}</span>
+		     <button class="panel-btn warning os-row-btn" onclick="app.reboot()">Reboot…</button></div>`);
              }
-             if (this.osState === 'none') {
-		 return `<button class="panel-btn success os-check-btn" onclick="app.osCheck()">No new updates</button>`;
+             if (running === 'upgrade') {
+		 rows.push(`<div class="os-row"><span>Upgrading packages in <code>dserv-os-upgrade</code>. It keeps running if this panel closes.</span>
+		     <button class="panel-btn secondary os-row-btn" onclick="app.osShowLog()">Show log</button></div>`);
+             } else if (os.failed) {
+		 rows.push(`<div class="os-row os-bad"><span>The last upgrade failed${os.code ? ` (apt-get exit ${this.esc(os.code)})` : ''}.</span>
+		     <button class="panel-btn secondary os-row-btn" onclick="app.osShowLog()">Show log</button></div>`);
              }
-             if (this.osState === 'available') {
-		 return `<button class="component-btn update os-check-btn" onclick="app.osConfirm()">Update now</button>`;
+             if (this.osError) rows.push(`<div class="os-row os-bad"><span>${this.esc(this.osError)}</span></div>`);
+
+             const c = os.check;
+             if (running === 'check') {
+		 rows.push(`<div class="os-row os-dim"><span>Checking: apt-get update, then what an upgrade would install…</span></div>`);
+             } else if (!c) {
+		 rows.push(`<div class="os-row os-dim"><span>Not checked yet. <em>Check now</em> asks the package mirrors what is new.</span></div>`);
+             } else {
+		 const n = (c.packages || []).length;
+		 const when = this.osAgo(c.checked);
+		 if (n) {
+                     const noted = this.osNoted(c.packages);
+                     const tags = noted.map(t => `<span class="os-note os-note-${t}">${t}</span>`).join(' ');
+                     rows.push(`<div class="os-row"><span><strong>${n} update${n === 1 ? '' : 's'}</strong> available ${tags} <span class="os-dim">· checked ${when}</span></span>
+			 <button class="component-btn update os-row-btn" ${running ? 'disabled' : ''} onclick="app.osReview()">Review…</button></div>`);
+		 } else {
+                     rows.push(`<div class="os-row"><span class="os-ok">Up to date</span><span class="os-dim">checked ${when}</span></div>`);
+		 }
+		 if ((c.held || []).length) {
+                     rows.push(`<div class="os-row os-dim"><span>${c.held.length} kept back by apt (they need a removal or a choice an upgrade won't make): ${this.esc(c.held.join(', '))}</span></div>`);
+		 }
+		 if ((c.warnings || []).length) {
+                     rows.push(`<div class="os-row os-warn"><span title="${this.esc(c.warnings.join('\n'))}">apt-get update reported problems, so this check may be stale: ${this.esc(c.warnings[0])}</span></div>`);
+		 }
              }
-             if (this.osState === 'upgrading') {
-		 return `<button class="component-btn update os-check-btn" disabled>Updating…</button>`;
-             }
-             return `<button class="panel-btn secondary os-check-btn" onclick="app.osCheck()">Check for updates</button>`;
+             return rows.join('');
 	 }
 
 	 osCheck() {
-             this.osState = 'checking';
+             this.osPending = 'check';
+             this.osError = '';
              this.renderPanel();
              this.panelWs?.send(JSON.stringify({type:'os_check'}));
 	 }
 
-	 osCheckDone(n) {
-             this.osState = n > 0 ? 'available' : 'none';
-             this.renderPanel();
+	 // The review dialog: what the upgrade would install, the packages a
+	 // rig cares about first, from the agent's last check.
+	 osReview() {
+             const c = this.panelStatus?.os?.check;
+             const pkgs = c?.packages || [];
+             if (!pkgs.length) return;
+             const row = p => `<tr class="${p.note ? 'os-noted' : ''}"><td>${this.esc(p.name)}${p.note ? ` <span class="os-note os-note-${p.note}">${p.note}</span>` : ''}</td>
+		 <td>${p.from ? this.esc(p.from) : '<em>new</em>'}</td><td>${this.esc(p.to)}</td></tr>`;
+             const noted = pkgs.filter(p => p.note);
+             const rest = pkgs.filter(p => !p.note);
+             const ageH = (Date.now() - Date.parse(c.checked || '')) / 3600000;
+             const stale = ageH > 24
+		   ? `<p class="os-warn-text">This check is from ${this.osAgo(c.checked)}. <em>Check now</em> first for the latest list.</p>` : '';
+             document.getElementById('os-review-body').innerHTML = `
+		 <h3>Install ${pkgs.length} update${pkgs.length === 1 ? '' : 's'}?</h3>
+		 <p>Runs <code>apt-get upgrade</code> on this box in its own service. It never removes packages, and it keeps going if this page closes.
+		    Running programs stay on their old code until they restart. <strong>Nothing reboots by itself</strong>; the panel says if a reboot is needed.
+		    It takes a few minutes and loads the box, so don't run it during a session.</p>
+		 ${stale}
+		 <table class="os-pkgs">
+		   <thead><tr><th>Package</th><th>Installed</th><th>New</th></tr></thead>
+		   <tbody>${noted.map(row).join('')}</tbody>
+		   ${rest.length ? `<tbody class="os-rest" ${noted.length ? 'hidden' : ''}>${rest.map(row).join('')}</tbody>` : ''}
+		 </table>
+		 ${noted.length && rest.length ? `<button class="os-link" onclick="this.previousElementSibling.querySelector('.os-rest').hidden=false;this.remove()">Show the other ${rest.length}</button>` : ''}`;
+             document.getElementById('os-review').hidden = false;
 	 }
 
-	 osCheckFailed(err) {
-             this.osState = 'idle';
-             this.renderPanel();
-             this.osOpenLog(false);
-             this.osLogLine(err || 'Check failed');
-             this.osShowLogClose();
-	 }
-
-	 osConfirm() {
-             const el = document.getElementById('os-confirm');
-             if (el) el.hidden = false;
-	 }
-
-	 osCancelConfirm() {
-             const el = document.getElementById('os-confirm');
+	 osCancelReview() {
+             const el = document.getElementById('os-review');
              if (el) el.hidden = true;
 	 }
 
 	 osUpgrade() {
-             this.osCancelConfirm();
-             this.osState = 'upgrading';
+             this.osCancelReview();
+             this.osPending = 'upgrade';
+             this.osError = '';
              this.renderPanel();
-             this.osOpenLog(true);
+             this.osOpenLog();
              this.panelWs?.send(JSON.stringify({type:'os_upgrade'}));
 	 }
 
-	 osOpenLog(upgrading) {
-             const title = document.getElementById('os-log-title');
-             const note = document.getElementById('os-log-note');
+	 // A run already going (or failed): the journal so far, then whatever
+	 // streams in.
+	 osShowLog() {
+             this.osOpenLog();
+             this.osLogLine('Loading the log…');
+             this.panelWs?.send(JSON.stringify({type:'os_log'}));
+	 }
+
+	 osOpenLog() {
              const body = document.getElementById('os-log-body');
-             const actions = document.getElementById('os-log-actions');
-             const modal = document.getElementById('os-log');
-             if (title) title.textContent = upgrading ? 'Operating system update' : 'Check for updates';
-             if (note) note.hidden = !upgrading;
              if (body) body.textContent = '';
-             if (actions) actions.hidden = true;
-             if (modal) modal.hidden = false;
+             document.getElementById('os-log').hidden = false;
 	 }
 
 	 osLogLine(line) {
              const body = document.getElementById('os-log-body');
              const modal = document.getElementById('os-log');
              if (!body || !modal || modal.hidden) return;
+             const stick = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
              body.textContent += (body.textContent ? '\n' : '') + line;
-             body.scrollTop = body.scrollHeight;
+             if (stick) body.scrollTop = body.scrollHeight;
 	 }
 
-	 osShowLogClose() {
-             const actions = document.getElementById('os-log-actions');
-             if (actions) actions.hidden = false;
+	 osSetLog(text) {
+             const body = document.getElementById('os-log-body');
+             if (!body) return;
+             body.textContent = text || '(no output from this run)';
+             body.scrollTop = body.scrollHeight;
 	 }
 
 	 osCloseLog() {
@@ -1786,22 +1850,55 @@ body.solo .agent-panel {
 	 }
 
 	 osHideDialogs() {
-             this.osCancelConfirm();
+             this.osCancelReview();
              this.osCloseLog();
 	 }
 
-	 // The upgrade ends in reboot, which drops the socket. Say so in the log
-	 // the operator is already watching, and put the button back so a panel
-	 // that reconnects is not stuck on "Updating…".
-	 noteOSDisconnect() {
-             if (this.osState !== 'upgrading' && this.osState !== 'checking') return;
-             const upgrading = this.osState === 'upgrading';
-             this.osState = 'idle';
-             if (upgrading) {
-		 this.osLogLine('Connection closed — the machine is rebooting.');
-		 this.osShowLogClose();
+	 osRefreshStatus() { this.panelWs?.send(JSON.stringify({type:'status'})); }
+
+	 handleOSMsg(msg) {
+             switch (msg.type) {
+             case 'os_check_response':
+		 if (msg.error) { this.osPending = null; this.osError = msg.error; this.renderPanel(); }
+		 return true;
+             case 'os_check_result':
+		 this.osPending = null;
+		 this.osError = msg.error || '';
+		 this.osRefreshStatus();
+		 return true;
+             case 'os_upgrade_response':
+		 if (msg.error) {
+                     this.osPending = null;
+                     this.osLogLine(msg.error);
+                     this.showToast(msg.error, 'error');
+		 }
+		 this.osRefreshStatus();
+		 return true;
+             case 'os_upgrade_output':
+		 if (msg.data?.line != null) this.osLogLine(msg.data.line);
+		 return true;
+             case 'os_upgrade_done':
+		 this.osPending = null;
+		 this.osLogLine(msg.success ? '— Upgrade finished.' : `— ${msg.error || 'The upgrade failed.'}`);
+		 if (msg.data?.reboot) this.osLogLine(`— Reboot needed: ${msg.data.reboot}`);
+		 this.showToast(msg.success ? 'OS upgrade finished' : 'OS upgrade failed', msg.success ? 'success' : 'error');
+		 this.osRefreshStatus();
+		 return true;
+             case 'os_log_response':
+		 this.osSetLog(msg.data?.log);
+		 return true;
              }
-             if (this.panelStatus) this.renderPanel();
+             return false;
+	 }
+
+	 // The socket closed. An upgrade is not the agent's child, so it goes
+	 // on: say so in the log the operator may be watching.
+	 noteOSDisconnect() {
+             const running = this.osRunning(this.panelStatus?.os);
+             this.osPending = null;
+             if (running === 'upgrade') {
+		 this.osLogLine('— Lost the connection to the agent. The upgrade keeps running on the box; reopen the panel to follow it.');
+             }
 	 }
 	 
 	 restartAgent() { 

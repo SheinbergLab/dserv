@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -63,16 +66,174 @@ func TestNewerKernelInstalled(t *testing.T) {
 		"linux-image-rpi-2712",
 		"linux-image-rpi-v8",
 	}
-	if newerKernelInstalled("6.18.65+rpt-rpi-2712", installed, less) {
-		t.Fatal("running kernel is the newest 2712 image")
+	if got := newestKernel("6.18.65+rpt-rpi-2712", installed, less); got != "" {
+		t.Fatalf("running kernel is the newest 2712 image, got %q", got)
 	}
 	withNewer := append(installed, "linux-image-6.18.70+rpt-rpi-2712")
-	if !newerKernelInstalled("6.18.65+rpt-rpi-2712", withNewer, less) {
-		t.Fatal("a newer 2712 image should request a reboot")
+	if got := newestKernel("6.18.65+rpt-rpi-2712", withNewer, less); got != "6.18.70+rpt-rpi-2712" {
+		t.Fatalf("a newer 2712 image should be reported, got %q", got)
 	}
 	// The other model does not count.
 	other := append(installed, "linux-image-6.18.70+rpt-rpi-v8")
-	if newerKernelInstalled("6.18.65+rpt-rpi-2712", other, less) {
-		t.Fatal("a v8 image must not reboot a 2712 board")
+	if got := newestKernel("6.18.65+rpt-rpi-2712", other, less); got != "" {
+		t.Fatalf("a v8 image must not ask a 2712 board to reboot, got %q", got)
+	}
+	// Debian amd64: no flavor filter.
+	deb := []string{"linux-image-6.1.0-28-amd64", "linux-image-6.1.0-29-amd64", "linux-image-amd64"}
+	if got := newestKernel("6.1.0-28-amd64", deb, less); got != "6.1.0-29-amd64" {
+		t.Fatalf("amd64: got %q", got)
+	}
+}
+
+// Only installed packages count: a removed kernel with its config files
+// left ("rc") is not one the box can boot.
+func TestInstalledPackages(t *testing.T) {
+	out := "ii  linux-image-6.1.0-28-amd64\nrc  linux-image-6.1.0-30-amd64\nii  linux-image-amd64\nun  linux-image-foo\n"
+	got := installedPackages(out)
+	if len(got) != 2 || got[0] != "linux-image-6.1.0-28-amd64" || got[1] != "linux-image-amd64" {
+		t.Fatalf("installedPackages = %v", got)
+	}
+}
+
+const aptSimSample = `NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+Reading package lists...
+Building dependency tree...
+Calculating upgrade...
+The following NEW packages will be installed:
+  linux-image-6.12.25+rpt-rpi-2712
+The following packages have been kept back:
+  libcamera0.4 rpicam-apps
+  python3-picamera2
+The following packages will be upgraded:
+  libc6 libdrm2 zstd
+3 upgraded, 1 newly installed, 0 to remove and 3 not upgraded.
+Inst libc6 [2.36-9+deb12u7] (2.36-9+deb12u8 Debian-Security:12/stable-security [arm64]) []
+Inst linux-image-6.12.25+rpt-rpi-2712 (1:6.12.25-1+rpt1 Raspberry Pi Foundation:stable [arm64])
+Inst zstd [1.5.4+dfsg2-5] (1.5.4+dfsg2-5+b1 Debian:12.9/stable [arm64])
+Inst libdrm2:armhf [2.4.114-1] (2.4.114-1+rpi1 Raspberry Pi Foundation:stable [armhf])
+Conf libc6 (2.36-9+deb12u8 Debian-Security:12/stable-security [arm64])
+Conf zstd (1.5.4+dfsg2-5+b1 Debian:12.9/stable [arm64])
+`
+
+func TestParseAptSim(t *testing.T) {
+	pkgs, remove, held := parseAptSim(aptSimSample)
+	if len(remove) != 0 {
+		t.Errorf("remove = %v", remove)
+	}
+	if strings.Join(held, " ") != "libcamera0.4 rpicam-apps python3-picamera2" {
+		t.Errorf("held = %v", held)
+	}
+	var got []string
+	for _, p := range pkgs {
+		got = append(got, p.Name+"|"+p.From+"|"+p.To+"|"+p.Note)
+	}
+	want := []string{
+		// noted first, by name; then the rest
+		"libc6|2.36-9+deb12u7|2.36-9+deb12u8|system",
+		"libdrm2:armhf|2.4.114-1|2.4.114-1+rpi1|graphics",
+		"linux-image-6.12.25+rpt-rpi-2712||1:6.12.25-1+rpt1|kernel",
+		"zstd|1.5.4+dfsg2-5|1.5.4+dfsg2-5+b1|",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("packages:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	_, remove, _ = parseAptSim("Remv dserv [0.9.1]\nInst foo [1] (2 x [arm64])\n0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\n")
+	if len(remove) != 1 || remove[0] != "dserv" {
+		t.Errorf("remove = %v", remove)
+	}
+}
+
+func TestOSPackageNote(t *testing.T) {
+	for name, want := range map[string]string{
+		"linux-image-6.1.0-29-amd64": "kernel",
+		"linux-headers-6.1.0-29":     "",
+		"raspi-firmware":             "firmware",
+		"rpi-eeprom":                 "firmware",
+		"libgl1-mesa-dri":            "graphics",
+		"mesa-vulkan-drivers":        "graphics",
+		"chrony":                     "timing",
+		"linuxptp":                   "timing",
+		"systemd-timesyncd":          "system",
+		"libc6":                      "system",
+		"libc6-dev":                  "",
+		"tcl9.0":                     "tcl",
+		"libtcl8.6":                  "tcl",
+		"curl":                       "",
+	} {
+		if got := osPackageNote(name); got != want {
+			t.Errorf("%s: %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestAptWarnings(t *testing.T) {
+	out := "Hit:1 http://deb.debian.org bookworm InRelease\nErr:2 http://archive.raspberrypi.com bookworm InRelease\n  Temporary failure resolving 'archive.raspberrypi.com'\nW: Failed to fetch http://archive.raspberrypi.com/debian/dists/bookworm/InRelease\nW: Some index files failed to download.\n"
+	w := aptWarnings(out)
+	if len(w) != 2 || !strings.HasPrefix(w[0], "W: Failed to fetch") {
+		t.Errorf("warnings = %v", w)
+	}
+	if !offline(out) || offline("Hit:1 http://deb.debian.org bookworm InRelease\n") {
+		t.Error("offline detection")
+	}
+}
+
+func TestRebootRequiredReason(t *testing.T) {
+	dir := t.TempDir()
+	if got := rebootRequiredReason(dir); got != "" {
+		t.Fatalf("no file: %q", got)
+	}
+	os.WriteFile(filepath.Join(dir, "reboot-required"), []byte("*** System restart required ***\n"), 0o644)
+	if got := rebootRequiredReason(dir); got != "a package asked for a reboot" {
+		t.Fatalf("no pkgs: %q", got)
+	}
+	os.WriteFile(filepath.Join(dir, "reboot-required.pkgs"), []byte("linux-base\nlibc6\nlinux-base\n"), 0o644)
+	if got := rebootRequiredReason(dir); got != "requested by linux-base, libc6" {
+		t.Fatalf("pkgs: %q", got)
+	}
+}
+
+func TestOSCheckRoundTrip(t *testing.T) {
+	old := osCheckPath
+	osCheckPath = filepath.Join(t.TempDir(), "sub", "os-check.json")
+	defer func() { osCheckPath = old }()
+	if readOSCheck() != nil {
+		t.Fatal("no file should read as nil")
+	}
+	pkgs, _, held := parseAptSim(aptSimSample)
+	in := &OSCheck{Checked: time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC), Packages: pkgs, Held: held}
+	if err := writeOSCheck(in); err != nil {
+		t.Fatal(err)
+	}
+	out := readOSCheck()
+	if out == nil || !out.Checked.Equal(in.Checked) || len(out.Packages) != 4 || len(out.Held) != 3 {
+		t.Fatalf("round trip = %+v", out)
+	}
+}
+
+// The upgrade is `apt-get upgrade --with-new-pkgs` in its own unit, never
+// full-upgrade (which may remove our dpkg -i packages), and never restarts
+// services through needrestart.
+func TestOSUpgradeArgv(t *testing.T) {
+	argv := strings.Join(osUpgradeArgv("/usr/bin/apt-get", "/usr/bin/stdbuf"), " ")
+	for _, want := range []string{
+		"systemd-run --unit " + osUpgradeUnit,
+		"--setenv=DEBIAN_FRONTEND=noninteractive",
+		"--setenv=NEEDRESTART_MODE=l",
+		"/usr/bin/stdbuf -oL -eL /usr/bin/apt-get upgrade --with-new-pkgs -y",
+		"Dpkg::Options::=--force-confold",
+	} {
+		if !strings.Contains(argv, want) {
+			t.Errorf("argv lacks %q:\n%s", want, argv)
+		}
+	}
+	for _, bad := range []string{"full-upgrade", "dist-upgrade", "--collect", "reboot"} {
+		if strings.Contains(argv, bad) {
+			t.Errorf("argv has %q:\n%s", bad, argv)
+		}
+	}
+	if strings.Contains(strings.Join(osUpgradeArgv("/usr/bin/apt-get", ""), " "), "stdbuf") {
+		t.Error("stdbuf used when absent")
 	}
 }

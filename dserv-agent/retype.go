@@ -180,8 +180,13 @@ type RetypeState struct {
 // retypeStatus reports the transient unit, or nil when there is nothing to
 // say -- no run in flight and no failure held. nil is the common case by far:
 // a unit that succeeded collected itself, and most boxes never retype at all.
-func retypeStatus() *RetypeState {
-	out, err := exec.Command("systemctl", "show", retypeUnit,
+func retypeStatus() *RetypeState { return transientUnitState(retypeUnit) }
+
+// transientUnitState reads a transient unit started without --collect (a
+// retype, an OS upgrade): running, failed and held, or nil for nothing to
+// say.
+func transientUnitState(unit string) *RetypeState {
+	out, err := exec.Command("systemctl", "show", unit,
 		"--property=LoadState,ActiveState,Result,ExecMainStatus").Output()
 	if err != nil {
 		return nil

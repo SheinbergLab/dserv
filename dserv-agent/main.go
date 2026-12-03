@@ -199,6 +199,7 @@ type StatusInfo struct {
 	Services map[string]string `json:"services,omitempty"`
 	Box      *BoxIdentity      `json:"box,omitempty"`
 	Retype   *RetypeState      `json:"retype,omitempty"`
+	OS       *OSUpdateState    `json:"os,omitempty"` // apt boxes only
 }
 
 // BoxIdentity is the declared identity the bootstrap records in
@@ -354,9 +355,17 @@ type Agent struct {
 	meshMu      sync.RWMutex
 
 	// One apt-get at a time. A check and an upgrade share the dpkg lock, and
-	// a second click must not start another one.
-	osMu   sync.Mutex
-	osBusy bool
+	// a second click must not start another one. osBusy is a check running
+	// here (an upgrade's lock is its unit); osWatching, the one goroutine
+	// following an upgrade's unit (see osupdate.go).
+	osMu       sync.Mutex
+	osBusy     bool
+	osWatching bool
+
+	// rebootNeeded's cached answer.
+	rebootMu  sync.Mutex
+	rebootWhy string
+	rebootAt  time.Time
 }
 
 // WebSocket types
@@ -680,6 +689,7 @@ Environment:
 	// ===== CLIENT MODE (always enabled) =====
 	agent.loadComponents()
 	log.Printf("  Loaded %d components", len(agent.components))
+	agent.resumeOSUpgrade()
 
 	if len(cfg.RegistryURLs) > 0 && cfg.Workgroup != "" {
 		log.Printf("  Mesh workgroup: %s", cfg.Workgroup)
@@ -1332,6 +1342,7 @@ func (a *Agent) getStatus() StatusInfo {
 		Services: a.getAllServiceStatuses(),
 		Box:      readBoxIdentity(boxConfPath),
 		Retype:   retypeStatus(),
+		OS:       a.osUpdateStatus(),
 	}
 }
 
@@ -2656,6 +2667,10 @@ func (a *Agent) handleWSMessage(msg WSMessage) WSResponse {
 		}
 		resp.Success = true
 		resp.Data = map[string]string{"status": "started"}
+
+	case "os_log":
+		resp.Success = true
+		resp.Data = map[string]string{"log": osUpgradeLog()}
 	}
 
 	return resp
