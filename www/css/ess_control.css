@@ -3284,6 +3284,41 @@ select.ess-param-select {
     background: rgba(124, 138, 255, 0.08);
 }
 
+/* A running task: the row, Open, and Load are not loads. The ⋮ menu stays
+   usable. Buttons stay enabled so the title tooltip is shown; clicks are
+   ignored in ESSControl. */
+.ess-config-item.is-running {
+    cursor: not-allowed;
+}
+
+.ess-config-item.is-running:not(.active):hover {
+    background: transparent;
+}
+
+.ess-config-item.is-running .ess-config-item-actions,
+.ess-config-item.is-running .ess-config-item-actions * {
+    cursor: pointer;
+}
+
+.ess-config-item.is-running .ess-config-item-run,
+.ess-config-item.is-running .ess-config-item-load {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.ess-config-item.is-running .ess-config-item-run:hover {
+    background: #238636;
+}
+
+.ess-config-item.is-running .ess-config-item-run.closeable:hover {
+    background: #fd7e14;
+}
+
+.ess-config-item.is-running .ess-config-item-load:hover {
+    background: rgba(74, 222, 128, 0.1);
+    border-color: rgba(74, 222, 128, 0.3);
+}
+
 .ess-config-item.active {
     background: rgba(124, 138, 255, 0.15);
     border-left: 3px solid var(--ess-accent);

@@ -1511,31 +1511,50 @@ class ESSControl {
 updateConfigRunButtons() {
         const currentConfig = this.state.queueState?.current_config || '';
         const queueStatus = this.state.queueState?.status || 'idle';
-        
+        const running = !!this.state.essRunning;
+        // Shown on the row, Open, and Load. Not on the ⋮ menu.
+        const blockedTitle = 'Stop the current running task first.';
+
         this.container.querySelectorAll('.ess-config-item').forEach(item => {
             const btn = item.querySelector('.ess-config-item-run');
             const loadBtn = item.querySelector('.ess-config-item-load');
             if (!btn) return;
-            
+
             const configName = item.dataset.name;
             const isThisConfig = configName === currentConfig;
             const isActive = isThisConfig && queueStatus !== 'idle';
-            
+
+            // Kept enabled while running so the title actually appears.
+            // A disabled control swallows its tooltip. The click handlers
+            // refuse the load instead.
+            item.classList.toggle('is-running', running);
+            btn.disabled = false;
+            if (loadBtn) loadBtn.disabled = false;
+
             if (isActive) {
                 btn.textContent = 'Close';
-                btn.title = 'Close datafile and end run';
+                btn.title = running ? blockedTitle : 'Close datafile and end run';
                 btn.classList.add('closeable');
             } else {
                 btn.textContent = 'Open';
-                btn.title = 'Load config, open datafile, ready for Go';
+                btn.title = running
+                    ? blockedTitle
+                    : 'Load config, open datafile, ready for Go';
                 btn.classList.remove('closeable');
             }
-            
-            // Disable while ESS is running
-            btn.disabled = this.state.essRunning;
+
             if (loadBtn) {
-                loadBtn.disabled = this.state.essRunning;
+                loadBtn.title = running ? blockedTitle : 'Load setup only';
             }
+            const nameEl = item.querySelector('.ess-config-item-name');
+            const metaEl = item.querySelector('.ess-config-item-meta');
+            if (nameEl) nameEl.title = running ? blockedTitle : '';
+            if (metaEl) metaEl.title = running ? blockedTitle : '';
+            // Card padding is also a load click. The ⋮ cluster has its own
+            // title so it does not inherit this one.
+            item.title = running ? blockedTitle : '';
+            const actions = item.querySelector('.ess-config-item-actions');
+            if (actions) actions.title = running ? 'More actions' : '';
         });
     }
 
@@ -3313,6 +3332,7 @@ updateConfigRunButtons() {
             // Run button - run or close file
             item.querySelector('.ess-config-item-run')?.addEventListener('click', (e) => {
                 e.stopPropagation();
+                if (this.state.essRunning) return;
                 const isThisConfig = this.state.queueState?.current_config === name;
                 const status = this.state.queueState?.status;
                 
@@ -3328,6 +3348,7 @@ updateConfigRunButtons() {
             // Load button - load config only (no datafile)
             item.querySelector('.ess-config-item-load')?.addEventListener('click', (e) => {
                 e.stopPropagation();
+                if (this.state.essRunning) return;
                 this.loadConfig(name);
             });
 
@@ -3386,11 +3407,13 @@ updateConfigRunButtons() {
             
             // Click on row loads (but not if clicking button area)
             item.addEventListener('click', (e) => {
-                if (!e.target.closest('.ess-config-item-actions') && 
-                    !e.target.closest('.ess-config-item-run') &&
-                    !e.target.closest('.ess-config-item-load')) {
-                    this.loadConfig(name);
+                if (e.target.closest('.ess-config-item-actions') ||
+                    e.target.closest('.ess-config-item-run') ||
+                    e.target.closest('.ess-config-item-load')) {
+                    return;
                 }
+                if (this.state.essRunning) return;
+                this.loadConfig(name);
             });
         });
 
@@ -3501,6 +3524,11 @@ updateConfigRunButtons() {
     }
     
     async loadConfig(name) {
+        // A click during a run used to paint "loading" and then sit there
+        // until the block ended: the server refuses immediately, but nothing
+        // republishes ess/status until the run stops, so the overlay never
+        // cleared. Refuse before touching that state.
+        if (this.state.essRunning) return;
         try {
             this.emit('log', { message: `Loading config: ${name}...`, level: 'info' });
             
@@ -3521,6 +3549,7 @@ updateConfigRunButtons() {
      * Experimenter presses Go when ready to start
      */
     async runConfig(name) {
+        if (this.state.essRunning) return;
 	try {
             this.emit('log', { message: `Preparing config: ${name}...`, level: 'info' });
             this.updateEssStatus('loading');
