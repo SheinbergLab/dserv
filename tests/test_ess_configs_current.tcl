@@ -85,7 +85,8 @@ foreach p {init_schema project_get_id get update values_equal mark_current
            clear_current current_modified publish_current_modified
            tags_to_json current_variant_args update_from_current
            schema_store schema_get detail_json schema_to_yajl
-           bulk_json set_param_bulk load_blocker load load_failed load_clear} {
+           bulk_json set_param_bulk load_blocker load load_failed load_clear
+           list} {
     pull $p
 }
 namespace eval ess { variable param_types { ANY 0 TIME 1 VARIABLE 2 SUBJECT 3 STORAGE 4 STIM 5 } }
@@ -142,7 +143,7 @@ set ::ess::configs::loading 0
 puts "\nupdate_from_current refuses another variant:"
 set ::DP(ess/variant) other
 check "refused" [catch {ess::configs::update_from_current forage1} err] 1
-check "and says why" [string match "*joystick/forage/default*joystick/forage/other*" $err] 1
+check "and says why" $err "Config forage1 is for joystick/forage/default, but joystick/forage/other is loaded"
 set ::DP(ess/variant) default
 
 puts "\nupdate_from_current stores the setup and keeps the rest:"

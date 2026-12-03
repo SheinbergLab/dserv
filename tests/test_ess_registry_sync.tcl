@@ -61,7 +61,10 @@ namespace eval ess::configs {
     proc project_activate { name } { variable active_project; set active_project $name }
 }
 foreach p {mark_modified auto_push_held auto_push_hold auto_push_release
-           auto_push_due auto_push_is_pending auto_push_clear note_synced} {
+           auto_push_due auto_push_is_pending auto_push_clear note_synced
+           list} {
+    # `list` too: the real namespace shadows Tcl's list with the config
+    # lister, and a bare [list ...] in these procs must not reach it
     pull_ns $p ::ess::configs ::cfg_src
 }
 pull_ns registry_time_seconds ::ess::registry ::reg_src

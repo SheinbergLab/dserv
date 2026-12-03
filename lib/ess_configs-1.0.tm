@@ -97,7 +97,8 @@ namespace eval ess::configs {
 
     proc auto_push_hold {project reason {until 0}} {
         variable auto_push_hold
-        dict set auto_push_hold $project [list $reason $until]
+        # ::list -- this namespace's own `list` is the config lister
+        dict set auto_push_hold $project [::list $reason $until]
     }
 
     proc auto_push_release {project} {
@@ -1322,9 +1323,11 @@ namespace eval ess::configs {
         if {$system eq ""} {
             error "No system loaded - nothing to update from"
         }
-        set want [join [list [dict get $config system] \
-                             [dict get $config protocol] \
-                             [dict get $config variant]] /]
+        # ::list -- a bare `list` here is ess::configs::list, which joined
+        # every config in the project into this message
+        set want [join [::list [dict get $config system] \
+                               [dict get $config protocol] \
+                               [dict get $config variant]] /]
         set have "$system/$protocol/$variant"
         if {$want ne $have} {
             error "Config [dict get $config name] is for $want, but $have is loaded"
@@ -1487,6 +1490,8 @@ namespace eval ess::configs {
         return [expr {$config ne ""}]
     }
     
+    # NOTE: this shadows Tcl's `list` for every proc in ess::configs.
+    # Inside this namespace build lists with ::list.
     proc list {args} {
         variable active_project
         
@@ -1814,7 +1819,7 @@ namespace eval ess::configs {
         # pile of every synced project's configs.
         set configs {}
         if {$active_project ne ""} {
-            set configs [list -project $active_project -limit 100]
+            set configs [::ess::configs::list -project $active_project -limit 100]
         }
         
         foreach cfg $configs {
