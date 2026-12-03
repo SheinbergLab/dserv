@@ -3,7 +3,9 @@
  *
  * Single table of systems (plus shared libs). Expanding a row shows pull
  * status with per-file diff/history views and an inline push section
- * (commit message, include-libs, Push).
+ * (commit message, include-libs, Push). Shared libs also have per-file
+ * push/pull links (scripts::lib_push / lib_pull), so a lib-only fix can
+ * be synced without a system push.
  *
  * Backed by the `scripts` subprocess (lib/ess_scripts-1.0.tm): previews,
  * pulls, pushes, diffs, history, and the user roster all run there, so
@@ -528,6 +530,7 @@ class SyncModal {
             protocol: item.protocol ?? '',
             type: item.type ?? '',
             filename: item.filename ?? '',
+            decision: item.decision || (where === 'local' ? 'keep_local' : 'pull'),
             diffable: true
         });
 
@@ -560,6 +563,8 @@ class SyncModal {
                 system,
                 untracked: true,
                 diffable: false,
+                filename: isLibs ? relkey : '',
+                decision: 'new',
                 // local-only files can be stashed to <project>/.trash
                 stashable: true,
                 stashPath: isLibs ? `lib/${relkey}` : `${system}/${relkey}`
@@ -584,6 +589,34 @@ class SyncModal {
         };
     }
 
+    // Which single-lib operations a lib entry offers. Mirrors the backend
+    // rules (scripts::lib_push / lib_pull): push only what the cloud has
+    // not moved past (edited, new, or no-ancestor after a confirm); pull
+    // anything the cloud changed (conflicts displace the local copy).
+    _libOps(f) {
+        if (f.kind !== 'lib' || !f.filename) return [];
+        const pushable = /^[A-Za-z0-9_][A-Za-z0-9_.:-]*-[0-9][0-9.]*\.tm$/.test(f.filename);
+        switch (f.decision) {
+            case 'keep_local': return ['lib-push'];
+            case 'new':        return pushable ? ['lib-push'] : [];
+            case 'cold':       return ['lib-pull', 'lib-push'];
+            case 'pull':
+            case 'conflict':   return ['lib-pull'];
+            default:           return [];
+        }
+    }
+
+    _libOpTitle(f, op) {
+        if (op === 'lib-pull') {
+            return f.decision === 'pull'
+                ? 'Pull this lib from the cloud'
+                : 'Pull this lib from the cloud; your copy is saved to .sync_displaced/';
+        }
+        if (f.decision === 'new') return 'Push this new lib to the cloud';
+        if (f.decision === 'cold') return 'Push this lib, replacing the cloud copy (no common ancestor recorded)';
+        return 'Push this lib to the cloud on its own';
+    }
+
     _renderChangedFileList(files, rowKey) {
         const item = (f, idx) => {
             const arrow = f.where === 'cloud' ? '↓' : (f.where === 'conflict' ? '⚠' : '↑');
@@ -593,6 +626,9 @@ class SyncModal {
                 if (f.kind === 'script') {
                     links.push(`<a href="#" class="ess-sync-action" data-action="history" data-row="${this._escapeHtml(rowKey)}" data-idx="${idx}">history</a>`);
                 }
+            }
+            for (const op of this._libOps(f)) {
+                links.push(`<a href="#" class="ess-sync-action ess-sync-action-${op}" data-action="${op}" data-row="${this._escapeHtml(rowKey)}" data-idx="${idx}" title="${this._escapeHtml(this._libOpTitle(f, op))}">${op === 'lib-push' ? 'push' : 'pull'}</a>`);
             }
             if (f.stashable) {
                 links.push(`<a href="#" class="ess-sync-action ess-sync-action-stash" data-action="stash" data-row="${this._escapeHtml(rowKey)}" data-idx="${idx}" title="Move to .trash (kept ~30 days) — removes it from the tree and the badge">stash</a>`);
@@ -654,8 +690,12 @@ class SyncModal {
             parts.push(`<div class="ess-sync-warning">${this._plural(s.conflicts, 'file')} changed in both places. Pull All takes the cloud version and saves your copy to <code>.sync_displaced/</code>.</div>`);
         }
 
-        // Shared libs ride along with whichever system pushes them.
-        if (row.isLibs) return parts.join('');
+        // Shared libs move one at a time from their own push/pull links;
+        // a system's push can also carry the changed libs it requires.
+        if (row.isLibs) {
+            parts.push('<div class="ess-sync-extra">Use <b>push</b> / <b>pull</b> on a lib to sync just that file. A system push can also carry the changed libs it requires.</div>');
+            return parts.join('');
+        }
 
         if (s.cloudCount > 0) {
             // Pushing now would send stale content back to the cloud, and
@@ -855,6 +895,11 @@ class SyncModal {
             return;
         }
 
+        if (action === 'lib-push' || action === 'lib-pull') {
+            await this._libOp(f, action, el, rowKey);
+            return;
+        }
+
         // Toggle off if the same view is already open.
         if (!el.hidden && el.dataset.view === action) {
             el.hidden = true;
@@ -883,6 +928,70 @@ class SyncModal {
             }
         } catch (err) {
             el.innerHTML = `<div class="ess-modal-error">${this._escapeHtml(err.message)}</div>`;
+        }
+    }
+
+    // Push or pull ONE shared lib (scripts::lib_push / lib_pull). Same
+    // fire-and-await-datapoint pattern as system push/pull; the backend
+    // publishes exactly one result per call, refusals included.
+    async _libOp(f, action, el, rowKey) {
+        if (this.loading) return;
+        const name = f.filename;
+        const isPush = action === 'lib-push';
+        let force = 0;
+
+        if (isPush) {
+            if (this._selectedUserRole() === 'viewer') {
+                alert('Viewer role cannot push');
+                return;
+            }
+            let msg = `Push lib/${name} to the cloud?\n\nEvery rig in the workgroup gets it on its next sync.`;
+            if (f.decision === 'new') {
+                msg = `Push new lib lib/${name} to the cloud?\n\nEvery rig in the workgroup gets it on its next sync. If this is a new version of an existing lib, the older version stays on the cloud too.`;
+            } else if (f.decision === 'cold') {
+                msg = `lib/${name} differs from the cloud and this rig has no record of the version it started from.\n\nPushing REPLACES the cloud copy with yours. Pull and diff first if you are not sure yours is newer.\n\nReplace the cloud copy?`;
+                force = 1;
+            }
+            if (!confirm(msg)) return;
+        } else if (f.decision === 'conflict' || f.decision === 'cold') {
+            if (!confirm(`Pull lib/${name} from the cloud?\n\nYour local copy differs; it will be saved to .sync_displaced/ (restore it from this dialog).`)) {
+                return;
+            }
+        }
+
+        el.hidden = false;
+        el.dataset.view = action;
+        el.innerHTML = `<div class="ess-modal-loading">${isPush ? 'Pushing' : 'Pulling'} lib/${this._escapeHtml(name)}...</div>`;
+        this.loading = true;
+        this._updateActionButton();
+        const safe = this._tclSafe(name);
+        try {
+            const result = isPush
+                ? await this._execAwaitResult(
+                    `scripts::lib_push {${safe}} -user {${this._tclSafe(this._selectedUser())}} -force ${force}`,
+                    'scripts/push_result', r => r.op === 'lib_push' && r.filename === name)
+                : await this._execAwaitResult(
+                    `scripts::lib_pull {${safe}}`,
+                    'scripts/sync_result', r => r.op === 'lib_pull' && r.filename === name);
+            const errors = result.errors || [];
+            if (errors.length) {
+                el.innerHTML = `<div class="ess-modal-error">${this._escapeHtml(errors.join('; '))}</div>`;
+                this.log(`Lib ${isPush ? 'push' : 'pull'} (${name}) failed: ${errors.join('; ')}`, 'error');
+                return;
+            }
+            this.log(isPush
+                ? `Pushed lib/${name}${result.added ? ' (new on the cloud)' : ''}`
+                : `Pulled lib/${name}${result.unchanged ? ' (already up to date)' : ''}`, 'info');
+            // System push previews list changed libs too, so drop them.
+            this.pushPreviews = {};
+            this.loading = false;
+            await this._loadPullPreview();
+        } catch (err) {
+            el.innerHTML = `<div class="ess-modal-error">${this._escapeHtml(err.message)}</div>`;
+            this.log(`Lib ${isPush ? 'push' : 'pull'} (${name}) failed: ${err.message}`, 'error');
+        } finally {
+            this.loading = false;
+            this._updateActionButton();
         }
     }
 
