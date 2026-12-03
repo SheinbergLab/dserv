@@ -295,9 +295,13 @@ class ProjectSelector {
         });
     }
     
-    selectProject(projectName) {
-        if (projectName) {
-            this.sendCommand(`project_activate {${projectName}}`);
+    async selectProject(projectName) {
+        if (!projectName) return;
+        try {
+            await this.sendCommandAsync(`project_activate {${projectName}}`);
+        } catch (e) {
+            console.error('Failed to activate project:', e);
+            alert(`Failed to activate project "${projectName}": ` + e.message);
         }
     }
     
@@ -398,10 +402,11 @@ class ProjectSelector {
         if (!this.state.activeProject) return;
         try {
             await this.sendCommandAsync(
-                `registry_pull ${this.state.activeProject} -overwrite 1`
+                `registry_pull {${this.state.activeProject}} -overwrite 1`
             );
         } catch (err) {
             console.error('Quick pull failed:', err);
+            alert('Pull failed: ' + err.message);
         }
     }
     
@@ -469,14 +474,23 @@ class ProjectSelector {
                     cmd += ` -description {${description}}`;
                 }
                 await this.sendCommandAsync(cmd);
-                await this.sendCommandAsync(`project_activate {${name}}`);
-                
-                closeModal();
             } catch (e) {
                 console.error('Failed to create project:', e);
                 alert('Failed to create project: ' + e.message);
                 createBtn.disabled = false;
                 createBtn.textContent = 'Create';
+                return;
+            }
+
+            closeModal();
+
+            // The project exists now; a failed activate is its own error
+            // (leaving the modal open would only invite a duplicate create).
+            try {
+                await this.sendCommandAsync(`project_activate {${name}}`);
+            } catch (e) {
+                console.error('Failed to activate project:', e);
+                alert(`Created "${name}", but activating it failed: ` + e.message);
             }
         };
         
@@ -705,15 +719,22 @@ class ProjectSelector {
                     throw new Error(parsed?.errors?.join(', ') || 'Pull failed');
                 }
                 
-                closeModal();
-                
-                // Activate the pulled project
-                await this.sendCommandAsync(`project_activate {${projectName}}`);
-                
             } catch (e) {
                 alert('Pull failed: ' + e.message);
                 pullBtn.disabled = false;
                 pullBtn.textContent = 'Pull from Registry';
+                return;
+            }
+
+            closeModal();
+
+            // Activate the pulled project. The pull itself succeeded, so a
+            // failure here must not be reported as "Pull failed" (and the
+            // modal is gone, so there is no button to re-enable).
+            try {
+                await this.sendCommandAsync(`project_activate {${projectName}}`);
+            } catch (e) {
+                alert(`Pulled "${projectName}", but activating it failed: ` + e.message);
             }
         });
         
@@ -728,40 +749,21 @@ class ProjectSelector {
     // Command Helpers
     // =========================================================================
     
-    sendCommand(cmd) {
-        try {
-            const conn = this.dpManager?.connection;
-            if (conn && conn.connected && conn.ws) {
-                conn.ws.send(`send configs {${cmd}}`);
-            }
-        } catch (error) {
-            console.error('Failed to send project command:', error);
+    // `send` reports an error in the configs interp as a SUCCESSFUL reply
+    // starting "!TCL_ERROR ", and sendRaw passes that through -- so a refused
+    // create/activate/push/pull used to reach the caller as a result and be
+    // treated as success. Make it a rejection, the way ESSControl._sendResult
+    // and evalAsync do.
+    async sendCommandAsync(cmd) {
+        const conn = this.dpManager?.connection;
+        if (!conn || !conn.connected) {
+            throw new Error('Not connected');
         }
-    }
-    
-    sendCommandAsync(cmd) {
-        return new Promise((resolve, reject) => {
-            try {
-                const conn = this.dpManager?.connection;
-                if (!conn || !conn.connected) {
-                    reject(new Error('Not connected'));
-                    return;
-                }
-                
-                // Use sendRaw if available for proper response handling
-                if (conn.sendRaw) {
-                    conn.sendRaw(`send configs {${cmd}}`)
-                        .then(resolve)
-                        .catch(reject);
-                } else {
-                    // Fallback: send and resolve after delay
-                    conn.ws.send(`send configs {${cmd}}`);
-                    setTimeout(resolve, 100);
-                }
-            } catch (error) {
-                reject(error);
-            }
-        });
+        const r = await conn.sendRaw(`send configs {${cmd}}`);
+        if (typeof r === 'string' && r.startsWith('!TCL_ERROR')) {
+            throw new Error(r.replace(/^!TCL_ERROR\s*/, '').trim() || 'Tcl error');
+        }
+        return r;
     }
     
     /**
