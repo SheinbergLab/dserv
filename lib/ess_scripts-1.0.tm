@@ -619,21 +619,32 @@ namespace eval scripts {
         }
 
         # Dependent shared libs with local changes (see _lib_closure).
+        # The registry's lib PUT is a blind overwrite, so each one passes
+        # the same guard as a single-lib push (_lib_push_check): libs the
+        # registry has moved past this rig's base are held back, with the
+        # reason, instead of riding along. No -force here -- a cold lib
+        # goes up only through its own confirmed push.
         set libs {}
+        set libs_held {}
         set closure [_lib_closure $system]
         if {[llength $closure]} {
-            set lib_status [_lib_local_status [_manifest_libs $data]]
+            set server_libs [_manifest_libs $data]
+            set lib_status [_lib_local_status $server_libs]
             foreach fname $closure {
                 if {![dict exists $lib_status $fname]} continue
                 set st [dict get $lib_status $fname]
                 if {$st eq "modified" || $st eq "local_only"} {
-                    lappend libs $fname
+                    if {[catch {_lib_push_check $fname $server_libs 0} why]} {
+                        lappend libs_held [dict create filename $fname reason $why]
+                    } else {
+                        lappend libs $fname
+                    }
                 }
             }
         }
 
         return [dict create exists $exists changed $changed new $new \
-            missing $missing unchanged $unchanged libs $libs]
+            missing $missing unchanged $unchanged libs $libs libs_held $libs_held]
     }
 
     proc push_preview {system args} {
@@ -666,6 +677,8 @@ namespace eval scripts {
         $obj string unchanged number [dict get $p unchanged]
         $obj string libs
         _str_array $obj [dict get $p libs]
+        $obj string libs_held
+        _obj_array $obj [dict get $p libs_held]
         $obj string ts number [clock seconds]
         $obj map_close
         set json [$obj get]
@@ -911,8 +924,8 @@ namespace eval scripts {
             cold {
                 if {$force} { return push }
                 error "lib/$filename differs from the registry with no common\
-                    ancestor recorded -- pushing would replace the registry copy\
-                    (retry with -force 1 to do so)"
+                    ancestor recorded -- pushing would replace the registry copy;\
+                    push it on its own (lib_push -force 1) if yours is newer"
             }
         }
         error "lib/$filename: unexpected sync decision '$decision'"
@@ -1148,6 +1161,11 @@ namespace eval scripts {
                 } else {
                     incr lib_pushed
                 }
+            }
+            # Held back by the overwrite guard (see _push_scan): reported,
+            # never pushed.
+            foreach h [dict get $p libs_held] {
+                lappend errors "held back: [dict get $h reason]"
             }
         }
 

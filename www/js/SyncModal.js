@@ -1139,6 +1139,16 @@ class SyncModal {
             parts.push('<div class="ess-sync-summary">Nothing to push.</div>');
         }
 
+        // Changed libs the overwrite guard keeps out of this push: the
+        // cloud copy moved since this rig's last sync (or there is no
+        // record of it). They go through the Shared libs row instead.
+        const held = preview.libs_held || [];
+        if (held.length && includeLibs) {
+            parts.push(`<div class="ess-sync-warning">Held back — ${this._plural(held.length, 'shared lib')} won't be pushed:<ul class="ess-sync-held-list">`
+                + held.map(h => `<li><code>lib/${this._escapeHtml(h.filename)}</code>: ${this._escapeHtml(this._heldReason(h.reason))}</li>`).join('')
+                + '</ul>Sort it out from the Shared libs row (pull, or push on its own).</div>');
+        }
+
         if (nonCanonical.length) {
             parts.push('<div class="ess-sync-extra">Not pushable (filename doesn\'t match the cloud convention): '
                 + nonCanonical.map(item => this._escapeHtml(item.relkey)).join(', ') + '</div>');
@@ -1147,6 +1157,11 @@ class SyncModal {
             parts.push('<div class="ess-sync-extra">Missing locally: ' + missing.map(m => this._escapeHtml(m)).join(', ') + '</div>');
         }
         return parts.join('');
+    }
+
+    // Backend refusal text minus the "lib/<file>" lead (already shown).
+    _heldReason(reason) {
+        return String(reason || '').replace(/^lib\/\S+\s+/, '');
     }
 
     _updatePushButtonState(system) {

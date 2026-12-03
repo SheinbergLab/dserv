@@ -80,7 +80,9 @@ pull $sync_src ess {sync_lib sync_libs _lib_fetch_write _lib_registry_gone
     commit_lib _base_lib_advance _base_entry_get _base_entry_set
     _base_entry_unset _base_decide}
 pull $scripts_src scripts {_valid_lib_name _lib_push_check lib_push lib_pull
-    _manifest_libs}
+    _manifest_libs _push_scan _push_engine _manifest_find_system
+    _manifest_scripts_of _relkey _scan_local _lib_closure _lib_files_by_name
+    _resolve_lib _scan_requires _lib_local_status _derive_proto_type}
 
 # ---- stubs ------------------------------------------------------------
 
@@ -122,10 +124,12 @@ proc json_to_dict { raw } {
 
 # The scripts subprocess around the commands under test.
 proc ::scripts::_require_registry {} {}
+set ::REG_SYSTEMS {}
 proc ::scripts::_manifest_fetch { {version main} {force 0} } {
     lappend ::FETCHES $force
-    return [dict create libs $::REG_LIBS]
+    return [dict create libs $::REG_LIBS systems $::REG_SYSTEMS]
 }
+proc ::ess::_base_manifest_path { project system } { return SYSMANIFEST }
 proc ::scripts::_manifest_invalidate {} {}
 proc ::scripts::_set_state { s op } { set ::scripts::state $s }
 proc ::scripts::dirty {} {}
@@ -385,6 +389,54 @@ refused "lib_pull keep_local: refused" {scripts::lib_pull edited-1.0.tm} {*nothi
 check "lib_pull keep_local: refusal published, idle" \
     {[llength [dict get $::PUBLISHED(sync_result) errors]] == 1 &&
      $::scripts::state eq "idle"}
+
+# ---- libs carried by a system push pass the same guard -------------------
+#
+# sysA is in sync with the registry and requires every lib in the fixture,
+# so a system push with -include_libs 1 is a push of exactly its libs.
+# Only edited (keep_local) and fresh (new) may go; stale, both and cold
+# are held back with their reasons; same is unchanged and not a candidate.
+
+fixture
+set SYS [file join $ROOT ess sysA]
+file mkdir $SYS
+set fh [open [file join $SYS sysA.tcl] w]
+foreach l {edited stale both cold same fresh} { puts $fh "package require $l" }
+close $fh
+set ::REG_SYSTEMS [list [dict create system sysA scripts [list [dict create \
+    protocol "" type system filename sysA.tcl \
+    checksum [sha256 -file [file join $SYS sysA.tcl]]]]]]
+
+set p [scripts::_push_scan sysA main 1]
+set held {}
+foreach h [dict get $p libs_held] { lappend held [dict get $h filename] }
+check "system push scan: carries only edited and new libs" \
+    {[lsort [dict get $p libs]] eq {edited-1.0.tm fresh-1.0.tm}}
+check "system push scan: holds back stale, conflict and cold" \
+    {[lsort $held] eq {both-1.0.tm cold-1.0.tm stale-1.0.tm}}
+check "system push scan: held libs carry the reason" \
+    {[string match *pull*first* [dict get [lindex [dict get $p libs_held] \
+        [lsearch -exact $held both-1.0.tm]] reason]]}
+
+set r [scripts::_push_engine sysA dave "fix" 1 0]
+set put_urls {}
+foreach pu $::PUTS { lappend put_urls [lindex $pu 0] }
+check "system push: PUTs only the guarded libs" \
+    {[lsort $put_urls] eq [list \
+        https://registry.test/api/v1/ess/lib/wg/edited/1.0 \
+        https://registry.test/api/v1/ess/lib/wg/fresh/1.0]}
+check "system push: lib_pushed counts them" {[dict get $r lib_pushed] == 2}
+check "system push: held libs reported as errors" \
+    {[llength [lsearch -all -glob [dict get $r errors] {held back:*}]] == 3}
+check "system push: held libs untouched locally" \
+    {[read_lib both-1.0.tm] eq "mine" && [read_lib cold-1.0.tm] eq "x"}
+
+set ::PUTS {}
+set r [scripts::_push_engine sysA dave "fix" 0 0]
+check "system push without libs: no PUTs, no held errors" \
+    {[llength $::PUTS] == 0 && [dict get $r errors] eq {}}
+file delete -force $SYS
+set ::REG_SYSTEMS {}
 
 # ---- sync_libs still pulls through the shared helper --------------------
 

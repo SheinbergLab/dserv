@@ -5971,6 +5971,11 @@ select.ess-param-select {
     font-weight: 600;
 }
 
+.ess-sync-held-list {
+    margin: 4px 0 4px 16px;
+    padding: 0;
+}
+
 .ess-sync-action-stash:hover {
     color: var(--ess-error, #f87171);
 }
