@@ -115,21 +115,123 @@ queue_timer_setup
 
 variable auto_push_settle_ms 3000
 variable auto_push_interval_ms 1000
+variable auto_push_retry_s 30
 
 proc auto_push_tick_callback {dpoint data} {
-    # Check if there are pending modifications that have settled
-    if {![::ess::configs::auto_push_ready 3]} { return }
-
-    set project $::ess::configs::active_project
-    if {$project eq ""} { return }
-
-    # Attempt push - failures are silent (network may be down)
-    if {[catch {
-        registry_push $project
-        ::ess::configs::auto_push_clear
-    } err]} {
-        puts "configs: auto-push failed: $err"
+    # every project whose edits have settled, not just the active one
+    foreach project [::ess::configs::auto_push_due 3] {
+        auto_push_project $project
     }
+}
+
+# Push one project's settled edits -- unless the registry holds a newer push
+# from another rig. The push replaces the registry's copy wholesale, so
+# pushing then would silently delete that rig's changes; hold it as a
+# conflict for the user to settle with an explicit Push (keep ours) or Pull
+# (take theirs).
+proc auto_push_project {project} {
+    if {[::ess::configs::auto_push_held $project] ne ""} { return }
+    # no registry yet: keep the edits pending until one is configured
+    if {[ess::registry::cget -url] eq ""} { return }
+
+    set check [ess::registry::check_registry_status $project -timeout 2000]
+    switch -- [dict get $check status] {
+        stale {
+            ::ess::configs::auto_push_hold $project conflict
+            if {$project eq $::ess::configs::active_project} {
+                publish_remote_update $check
+                dservSet ess/registry/sync_status "conflict"
+            }
+            puts "configs: auto-push of $project held: [dict get $check message]"
+            return
+        }
+        error {
+            # 404 = not on the registry yet; the push creates it
+            if {![registry_not_found $check]} {
+                auto_push_retry $project [dict get $check message]
+                return
+            }
+        }
+    }
+
+    if {[catch { registry_push $project } err]} {
+        auto_push_retry $project $err
+    }
+}
+
+# The registry could not be reached: keep the edits pending and retry in
+# auto_push_retry_s, rather than every tick (each try can block this
+# interp for its whole HTTP timeout).
+proc auto_push_retry {project err} {
+    variable auto_push_retry_s
+    ::ess::configs::auto_push_hold $project retry \
+        [expr {[clock seconds] + $auto_push_retry_s}]
+    if {$project eq $::ess::configs::active_project} {
+        dservSet ess/registry/sync_status "error"
+    }
+    puts "configs: auto-push of $project failed (retry in ${auto_push_retry_s}s): $err"
+}
+
+proc registry_not_found {check} {
+    string match "HTTP 404*" [dict get $check message]
+}
+
+proc publish_remote_update {check} {
+    dservSet ess/registry/remote_update [dict create \
+        pushed_by [dict get $check pushed_by] \
+        source_rig [dict get $check source_rig] \
+        pushed_at [dict get $check pushed_at]]
+}
+
+# Recompute ess/registry/sync_status for the ACTIVE project from scratch:
+# its pending edits and a live registry check. Called by the poll and
+# directly whenever the answer may have changed (startup, project switch,
+# registry configured, pull) -- the light used to carry the previous
+# project's state, and nothing set it at all until the first push.
+#   ""            no active project, or no registry configured
+#   synced        registry and local agree
+#   modified      local edits waiting for the auto-push
+#   stale         another rig pushed since our last sync (pull to update)
+#   conflict      both: local edits AND a newer push elsewhere (held)
+#   never_synced  the project is not on the registry
+#   error         the registry could not be reached
+proc refresh_sync_status {} {
+    set project $::ess::configs::active_project
+    if {$project eq "" || [ess::registry::cget -url] eq ""} {
+        dservSet ess/registry/sync_status ""
+        return ""
+    }
+
+    set pending [::ess::configs::auto_push_is_pending $project]
+    set check [ess::registry::check_registry_status $project -timeout 2000]
+    switch -- [dict get $check status] {
+        stale {
+            publish_remote_update $check
+            if {$pending} {
+                ::ess::configs::auto_push_hold $project conflict
+                set status conflict
+            } else {
+                set status stale
+            }
+        }
+        current {
+            # in step with the registry again (a pull merged, or the other
+            # rig's push was ours after all): a conflict hold is moot
+            if {[::ess::configs::auto_push_held $project] eq "conflict"} {
+                ::ess::configs::auto_push_release $project
+            }
+            set status [expr {$pending ? "modified" : "synced"}]
+        }
+        default {
+            if {[registry_not_found $check]} {
+                set status [expr {$pending ? "modified" : "never_synced"}]
+            } else {
+                set status error
+            }
+        }
+    }
+    dservSet ess/registry/sync_status $status
+    return $status
 }
 
 proc auto_push_timer_setup {} {
@@ -153,33 +255,8 @@ auto_push_timer_setup
 variable registry_poll_interval_ms 30000
 
 proc registry_poll_callback {dpoint data} {
-    set project $::ess::configs::active_project
-    if {$project eq ""} { return }
-
-    if {[catch {
-        set result [ess::registry::check_registry_status $project -timeout 2000]
-        set status [dict get $result status]
-
-        if {$status eq "stale"} {
-            dservSet ess/registry/sync_status "stale"
-            dservSet ess/registry/remote_update [dict create \
-                pushed_by [dict get $result pushed_by] \
-                source_rig [dict get $result source_rig] \
-                pushed_at [dict get $result pushed_at]]
-        } elseif {$status eq "current"} {
-            # Self-heal: a poll that finds us current clears an earlier
-            # stale flag. Only stale is upgraded — "modified" means local
-            # edits and is not the poll's to clear. Without this the
-            # yellow light was one-way: a single transient stale verdict
-            # stuck until the next push or pull.
-            catch {
-                if {[dservGet ess/registry/sync_status] eq "stale"} {
-                    dservSet ess/registry/sync_status "synced"
-                }
-            }
-        }
-    } err]} {
-        # Silent failure - registry may be unreachable
+    if {[catch { refresh_sync_status } err]} {
+        puts "configs: registry poll failed: $err"
     }
 }
 
@@ -290,11 +367,19 @@ proc project_create {name args} { ess::configs::project_create $name {*}$args }
 proc project_get {name} { ess::configs::project_get $name }
 proc project_list {} { ess::configs::project_list }
 proc project_update {name args} { ess::configs::project_update $name {*}$args }
-proc project_delete {name} { ess::configs::project_delete $name }
+proc project_delete {name} {
+    set was_active [expr {$name eq $::ess::configs::active_project}]
+    ess::configs::project_delete $name
+    if {$was_active} { catch { refresh_sync_status } }
+}
 proc project_exists {name} { ess::configs::project_exists $name }
 
-proc project_activate {name} { ess::configs::project_activate $name }
-proc project_deactivate {} { ess::configs::project_deactivate }
+# the sync light describes the active project: recompute it on a switch
+proc project_activate {name} {
+    ess::configs::project_activate $name
+    catch { refresh_sync_status }
+}
+proc project_deactivate {} { project_activate "" }
 proc project_active {} { ess::configs::project_active }
 
 #=========================================================================
@@ -671,6 +756,8 @@ proc registry_configure {args} {
         url [ess::registry::cget -url] \
         workgroup [ess::registry::cget -workgroup] \
         user [ess::registry::cget -user]]
+
+    catch { refresh_sync_status }
 }
 
 # Push local project to registry
@@ -709,7 +796,13 @@ proc registry_pull {project_name args} {
     
     # Refresh UI lists
     ess::configs::publish_all
-    
+
+    # a merge (no -overwrite) or a rolled-back import is not simply
+    # "synced": ask the registry
+    if {$project_name eq $::ess::configs::active_project} {
+        catch { refresh_sync_status }
+    }
+
     return $result
 }
 
@@ -752,6 +845,9 @@ proc registry_config {} {
 # Start auto-push and registry polling timers
 auto_push_timer_start 1000
 registry_poll_start 30000
+
+# set the sync light now rather than at the first 30 s poll
+catch { refresh_sync_status }
 
 puts "Configs Manager subprocess ready"
 puts "  Database: $configs_db"

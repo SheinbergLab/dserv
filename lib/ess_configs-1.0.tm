@@ -39,8 +39,19 @@ namespace eval ess::configs {
     # Version 3: Project-based configs/queues structure (Feb 2026)
     variable SCHEMA_VERSION 3
 
-    # Auto-push: timestamp of last local modification (0 = no pending push)
-    variable auto_push_pending 0
+    # Auto-push: project name -> clock seconds of its last local edit, for
+    # every project with edits not yet on the registry. Per project, not one
+    # flag: a single flag pushed whichever project was ACTIVE when it fired,
+    # so editing A and switching to B within the settle window pushed B and
+    # dropped A's edits.
+    variable auto_push_pending [dict create]
+
+    # Pending pushes the auto-push must not send yet: project -> {reason
+    # until}. "conflict" (until 0) = the registry has a newer push from
+    # another rig, so pushing would overwrite it; held until a push or
+    # pull resolves it. "retry" = the registry was unreachable; try again
+    # at clock seconds `until` instead of every tick.
+    variable auto_push_hold [dict create]
 
     # Loading guard: prevents concurrent config loads
     variable loading 0
@@ -55,28 +66,77 @@ namespace eval ess::configs {
         return $db
     }
 
-    # Mark project as locally modified and schedule auto-push
-    proc mark_modified {} {
+    # Mark a project as locally modified and schedule its auto-push.
+    # project defaults to the active one; ess/registry/sync_status describes
+    # only the active project, so an edit elsewhere leaves the light alone.
+    proc mark_modified {{project ""}} {
         variable auto_push_pending
-        dservSet ess/registry/sync_status "modified"
-        set auto_push_pending [clock seconds]
-    }
-
-    # Check if auto-push is needed (called by configsconf timer)
-    # Returns 1 if push should be triggered (pending > settle_seconds ago)
-    proc auto_push_ready {{settle_seconds 3}} {
-        variable auto_push_pending
-        if {$auto_push_pending == 0} { return 0 }
-        if {([clock seconds] - $auto_push_pending) >= $settle_seconds} {
-            return 1
+        variable active_project
+        if {$project eq ""} { set project $active_project }
+        if {$project eq ""} { return }
+        dict set auto_push_pending $project [clock seconds]
+        if {$project eq $active_project} {
+            # more edits do not resolve a conflict
+            dservSet ess/registry/sync_status [expr {
+                [auto_push_held $project] eq "conflict" ? "conflict" : "modified"}]
         }
-        return 0
     }
 
-    # Clear auto-push flag (called after successful push)
-    proc auto_push_clear {} {
+    # Why project's push is held: "conflict", "retry" or "" (not held).
+    # An expired retry hold is dropped here.
+    proc auto_push_held {project} {
+        variable auto_push_hold
+        if {![dict exists $auto_push_hold $project]} { return "" }
+        lassign [dict get $auto_push_hold $project] reason until
+        if {$reason eq "retry" && [clock seconds] >= $until} {
+            dict unset auto_push_hold $project
+            return ""
+        }
+        return $reason
+    }
+
+    proc auto_push_hold {project reason {until 0}} {
+        variable auto_push_hold
+        dict set auto_push_hold $project [list $reason $until]
+    }
+
+    proc auto_push_release {project} {
+        variable auto_push_hold
+        dict unset auto_push_hold $project
+    }
+
+    # Projects whose last edit is at least settle_seconds old (called by
+    # the configsconf auto-push timer)
+    proc auto_push_due {{settle_seconds 3}} {
         variable auto_push_pending
-        set auto_push_pending 0
+        set now [clock seconds]
+        set due {}
+        dict for {project t} $auto_push_pending {
+            if {$now - $t >= $settle_seconds} { lappend due $project }
+        }
+        return $due
+    }
+
+    proc auto_push_is_pending {project} {
+        variable auto_push_pending
+        return [dict exists $auto_push_pending $project]
+    }
+
+    # Forget a project's pending push: after a push, or a pull that
+    # replaced the local edits
+    proc auto_push_clear {project} {
+        variable auto_push_pending
+        dict unset auto_push_pending $project
+        auto_push_release $project
+    }
+
+    # A push or pull of project succeeded: local and registry now agree
+    proc note_synced {project} {
+        variable active_project
+        auto_push_clear $project
+        if {$project eq $active_project} {
+            dservSet ess/registry/sync_status "synced"
+        }
     }
 
     proc init {path} {
@@ -403,7 +463,10 @@ namespace eval ess::configs {
 	configdb eval {DELETE FROM queues WHERE project_id = :id}
 	configdb eval {DELETE FROM configs WHERE project_id = :id}
 	configdb eval {DELETE FROM projects WHERE id = :id}
-	
+
+	# nothing left to push (and a held push would outlive the project)
+	auto_push_clear $name
+
 	# Clear active if this was it
 	variable active_project
 	if {$active_project eq $name} {
@@ -667,7 +730,7 @@ namespace eval ess::configs {
         set config_id [configdb last_insert_rowid]
         log info "Created config: $name (id=$config_id)"
 
-	mark_modified
+	mark_modified $project
         publish_configs
         return $config_id
     }
@@ -1209,7 +1272,7 @@ namespace eval ess::configs {
         log info "Bulk $what on $changed of [llength $targets] configs"
 
         if {$changed} {
-            mark_modified
+            foreach config $targets { mark_modified [dict get $config project_name] }
             publish_configs
             publish_current_modified
         }
@@ -1286,7 +1349,7 @@ namespace eval ess::configs {
         mark_current $config_id [dict get $config name] \
             [dict get $config project_name]
 
-        mark_modified
+        mark_modified [dict get $config project_name]
         publish_configs
         return $config_id
     }
@@ -1574,7 +1637,7 @@ namespace eval ess::configs {
                 }
             }
         }
-	mark_modified
+	mark_modified [dict get $config project_name]
         publish_configs
         # renaming the loaded config renames it in the status bar too
         variable current_id
@@ -1619,7 +1682,7 @@ namespace eval ess::configs {
         }	
         
         log info "Archived config: [dict get $config name]"
-	mark_modified        
+	mark_modified [dict get $config project_name]
         publish_configs
         return $config_id
     }
@@ -1648,7 +1711,7 @@ namespace eval ess::configs {
         configdb eval {DELETE FROM configs WHERE id = :config_id}
         
         log info "Deleted config: [dict get $config name]"
-	mark_modified
+	mark_modified [dict get $config project_name]
         publish_configs
         return $config_id
     }
@@ -1709,7 +1772,7 @@ namespace eval ess::configs {
             -tags [dict get $new_config tags] \
             -file_template [dict get $new_config file_template]]
         
-	mark_modified
+	mark_modified $to_project
         log info "Cloned config [dict get $config name] -> $new_name"
         return $new_id
     }

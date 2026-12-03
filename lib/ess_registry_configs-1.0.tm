@@ -184,11 +184,63 @@ namespace eval ess::registry {
         # Import into local database
         set result [import_bundle_local $bundle $overwrite]
         
-        # Update datapoint for UI
-	dservSet ess/registry/sync_status "synced"
-        catch { dservSet ess/registry/last_pull [clock seconds] }
-        
+        # A rolled-back import (success 0) changed nothing: not synced.
+        # Importing calls ::ess::configs::create, which marks the project
+        # modified. When the local copy is now the registry's (new project,
+        # or -overwrite), note_synced drops that self-inflicted push and any
+        # local edits it replaced. A non-overwrite pull MERGED the registry's
+        # additions into local edits that are still pending, so leave them
+        # for the auto-push to send back (configsconf re-checks the status).
+        if {[dict get $result success]} {
+            # the import stamped last_sync_at with OUR clock; the staleness
+            # check compares it with the registry's lastPushedAt, so record
+            # the registry's own time instead (the export includes every
+            # push up to exportedAt)
+            set exported [registry_time_seconds \
+                [dict_get_default $bundle exportedAt ""]]
+            if {$exported ne ""} { set_last_sync $project $exported }
+
+            if {$overwrite || "project:$project" in [dict get $result created]} {
+                ::ess::configs::note_synced $project
+            }
+            catch { dservSet ess/registry/last_pull [clock seconds] }
+        }
+
         return $result
+    }
+
+    # An RFC 3339 time from the registry (Go's time.Time JSON, e.g.
+    # 2026-12-03T16:20:00.123456789Z or ...-05:00) as clock seconds, or
+    # "" if it does not parse. Fractional seconds are dropped.
+    proc registry_time_seconds {t} {
+        if {![regexp {^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)$} \
+                  $t -> base zone]} {
+            return ""
+        }
+        # not expr ?: -- it would turn "+0000" into 0 and "-0500" into -500
+        if {$zone eq "Z"} {
+            set zone "+0000"
+        } else {
+            set zone [string map {: ""} $zone]
+        }
+        if {[catch {
+            clock scan "$base$zone" -format "%Y-%m-%dT%H:%M:%S%z"
+        } secs]} {
+            return ""
+        }
+        return $secs
+    }
+
+    proc set_last_sync {project secs} {
+        variable config
+        catch {
+            set db [::ess::configs::get_db]
+            $db eval {
+                UPDATE projects SET last_sync_at = :secs,
+                       registry_url = :config(url)
+                WHERE name = :project
+            }
+        }
     }
     
     # Push a local project to the registry
@@ -210,18 +262,23 @@ namespace eval ess::registry {
         # Push to registry (replace mode removes stale configs/queues)
         set result [api_post "/bundle/$config(workgroup)/$project?replace=true" [json_encode_bundle $bundle]]
         
-        # Update sync timestamp in local project
-        catch {
-            set db [::ess::configs::get_db]
-            $db eval {
-                UPDATE projects SET last_sync_at = strftime('%s','now'),
-                       registry_url = :config(url)
-                WHERE name = :project
-            }
+        if {![dict_get_default $result success 1]} {
+            error "Push failed: [join [dict_get_default $result errors {}] {, }]"
         }
-        
-        # Update datapoint for UI
-	dservSet ess/registry/sync_status "synced"
+
+        # Record the sync on the REGISTRY's clock, the one the staleness
+        # check compares with: the latest push it holds (ours, or for an
+        # unchanged push the one whose content we already match). Our own
+        # clock only if the registry will not say.
+        set synced [clock seconds]
+        catch {
+            set st [api_get "/bundle-status/$config(workgroup)/$project" -timeout 2000]
+            set pushed [dict_get_default $st lastPushedAt 0]
+            if {$pushed > 0} { set synced $pushed }
+        }
+        set_last_sync $project $synced
+
+        ::ess::configs::note_synced $project
         catch { dservSet ess/registry/last_push [clock seconds] }
         
         return $result

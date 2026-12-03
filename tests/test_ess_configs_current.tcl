@@ -75,7 +75,7 @@ namespace eval ess::configs {
     variable current_baseline {}
     variable logged {}
     proc log { level msg } { lappend ::ess::configs::logged "$level $msg" }
-    proc mark_modified {} {}
+    proc mark_modified {{project ""}} {}
     proc publish_configs {} {}
     proc schema_version {} { return 3 }
 }

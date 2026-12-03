@@ -18,7 +18,10 @@
  *   - projects/active: Currently active project name
  *   - ess/registry/url: Registry URL (configured on backend)
  *   - ess/registry/workgroup: Registry workgroup (configured on backend)
- *   - ess/registry/sync_status: Sync state ("synced", "modified", "never_synced")
+ *   - ess/registry/sync_status: Sync state of the active project ("synced",
+ *     "modified", "stale", "conflict", "never_synced", "error", or "" when
+ *     there is no project or registry); see refresh_sync_status in
+ *     config/configsconf.tcl
  * 
  * Sends commands via configs subprocess:
  *   - project_activate "name"
@@ -339,9 +342,20 @@ class ProjectSelector {
                 timeEl.textContent = 'Synced';
                 break;
             case 'modified':
-                indicator.title = 'Local changes not pushed';
+                indicator.title = 'Local changes not pushed yet';
                 timeEl.textContent = 'Modified locally';
                 break;
+            case 'conflict': {
+                // No quick-pull here: pulling with overwrite would silently
+                // discard this rig's edits. The user picks Push or Pull.
+                const info = this.state.remoteUpdate || {};
+                const who = info.pushed_by || 'another rig';
+                const detail = info.source_rig ? `${who} on ${info.source_rig}` : who;
+                indicator.title = `Local edits not pushed, and the registry was updated by ${detail}. ` +
+                    'Auto-push is on hold: Push to keep this rig\'s version, or Pull (overwrite) to take theirs.';
+                timeEl.textContent = `Conflict with ${detail}`;
+                break;
+            }
             case 'never_synced':
                 indicator.title = 'Never synced to registry';
                 timeEl.textContent = 'Never synced';
@@ -356,8 +370,8 @@ class ProjectSelector {
                 this.showQuickPull(true);
                 break;
             case 'error':
-                indicator.title = 'Sync error';
-                timeEl.textContent = 'Error';
+                indicator.title = 'Registry unreachable; local edits will push when it is back';
+                timeEl.textContent = 'Registry unreachable';
                 break;
             default:
                 indicator.title = status;

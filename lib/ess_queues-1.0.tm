@@ -148,7 +148,7 @@ proc ::ess_queues::queue_create {name args} {
     }
     
     log info "Created queue: $name in project $project"
-    ::ess::configs::mark_modified
+    ::ess::configs::mark_modified $project
     publish_list
     
     return $name
@@ -185,7 +185,7 @@ proc ::ess_queues::queue_delete {name args} {
     }
     
     log info "Deleted queue: $name"
-    ::ess::configs::mark_modified
+    ::ess::configs::mark_modified $project
     publish_list
     return $name
 }
@@ -430,7 +430,7 @@ proc ::ess_queues::queue_update {name args} {
         $db eval $sql
     }
     
-    ::ess::configs::mark_modified
+    ::ess::configs::mark_modified $project
     publish_list
     return $name
 }
@@ -487,7 +487,7 @@ proc ::ess_queues::queue_add_item {queue_name config_name args} {
         VALUES (:queue_id, :config_id, :position, :repeat_count, :pause_after, :notes)
     }
 
-    ::ess::configs::mark_modified
+    ::ess::configs::mark_modified $project
     publish_queue_items $queue_name $project
     publish_list
     return $position
@@ -509,7 +509,7 @@ proc ::ess_queues::queue_remove_item {queue_name position args} {
     }
     
     renumber_items $queue_id
-    ::ess::configs::mark_modified
+    ::ess::configs::mark_modified $project
     publish_queue_items $queue_name $project
     publish_list
 }
@@ -525,7 +525,7 @@ proc ::ess_queues::queue_clear_items {queue_name args} {
     set queue_id [get_queue_id $queue_name $project]
     
     $db eval {DELETE FROM queue_items WHERE queue_id = :queue_id}
-    ::ess::configs::mark_modified
+    ::ess::configs::mark_modified $project
     publish_queue_items $queue_name $project
     publish_list
 }
@@ -571,7 +571,7 @@ proc ::ess_queues::queue_update_item {queue_name position args} {
     set sql "UPDATE queue_items SET [join $updates ", "] WHERE queue_id = :queue_id AND position = :position"
     $db eval $sql
     
-    ::ess::configs::mark_modified
+    ::ess::configs::mark_modified $project
     publish_queue_items $queue_name $project
     publish_list
     return $position

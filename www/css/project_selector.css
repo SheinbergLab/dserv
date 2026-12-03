@@ -95,8 +95,15 @@
     background: #3fb950;
 }
 
+.project-sync-indicator.sync-modified,
 .project-sync-indicator.sync-local_modified {
     background: #58a6ff;
+}
+
+/* local edits AND a newer push from another rig: auto-push is held */
+.project-sync-indicator.sync-conflict {
+    background: #f0883e;
+    animation: pulse-stale 1s ease-in-out infinite;
 }
 
 .project-sync-indicator.sync-local_only,
