@@ -237,6 +237,17 @@ type SystemInfo struct {
 	Arch     string `json:"arch"`
 	Uptime   string `json:"uptime,omitempty"`
 	LoadAvg  string `json:"loadAvg,omitempty"`
+
+	// Kernel is the running release (uname -r). KernelBuilt is the last
+	// YYYY-MM-DD in /proc/version, which Debian and Raspberry Pi OS kernel
+	// packages print; KernelAgeDays is how many days ago that was. Both stay
+	// empty when the version string has no date in that form.
+	Kernel        string `json:"kernel,omitempty"`
+	KernelBuilt   string `json:"kernelBuilt,omitempty"`
+	KernelAgeDays *int   `json:"kernelAgeDays,omitempty"`
+	// AptAvailable is true when apt-get is on PATH. The panel offers the OS
+	// check button only then.
+	AptAvailable bool `json:"aptAvailable"`
 }
 
 type ReleaseInfo struct {
@@ -255,14 +266,14 @@ type Config struct {
 	Verbose    bool
 
 	// TLS
-	TLSCert        string
-	TLSKey         string
-	NoTLS          bool
-	HTTPRedirect   string // when serving HTTPS, also listen here and 301-redirect to HTTPS ("" disables)
+	TLSCert      string
+	TLSKey       string
+	NoTLS        bool
+	HTTPRedirect string // when serving HTTPS, also listen here and 301-redirect to HTTPS ("" disables)
 
 	// Server mode
-	ServerMode   bool
-	PublicServer bool // Protect mesh queries (requires token)
+	ServerMode    bool
+	PublicServer  bool   // Protect mesh queries (requires token)
 	LandingPage   bool   // Show landing page instead of mesh UI
 	FirmwareDir   string // root of the extio firmware shelf (see firmware.go)
 	FirmwareToken string // gates firmware PUBLISH only; read side stays open
@@ -293,9 +304,9 @@ type Config struct {
 	ESSRegistryPath string
 
 	// Backup scheduler (server mode)
-	BackupInterval time.Duration
+	BackupInterval  time.Duration
 	BackupRetention time.Duration
-	BackupMinKeep  int
+	BackupMinKeep   int
 }
 
 // registryList is a custom flag type for multiple -registry flags
@@ -341,6 +352,11 @@ type Agent struct {
 	meshCache   []*MeshNode
 	meshUpdated time.Time
 	meshMu      sync.RWMutex
+
+	// One apt-get at a time. A check and an upgrade share the dpkg lock, and
+	// a second click must not start another one.
+	osMu   sync.Mutex
+	osBusy bool
 }
 
 // WebSocket types
@@ -361,8 +377,8 @@ type WSMessage struct {
 	StopServices []string        `json:"stopServices,omitempty"`
 	Profile      string          `json:"profile,omitempty"`
 	TimeRole     string          `json:"timeRole,omitempty"` // retype: re-declare the time role
-	Role         string          `json:"role,omitempty"` // time_role: grandmaster|client|ntp-client
-	Arg          string          `json:"arg,omitempty"`  // time_role: IFACE or SERVER
+	Role         string          `json:"role,omitempty"`     // time_role: grandmaster|client|ntp-client
+	Arg          string          `json:"arg,omitempty"`      // time_role: IFACE or SERVER
 	Payload      json.RawMessage `json:"payload,omitempty"`
 }
 
@@ -376,22 +392,21 @@ type WSResponse struct {
 	Action  string      `json:"action,omitempty"`
 }
 
-
 func corsMiddleware(next http.Handler) http.Handler {
-    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        // Allow requests from any origin (or specify your dserv origin)
-        w.Header().Set("Access-Control-Allow-Origin", "*")
-        w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-        w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        
-        // Handle preflight OPTIONS request
-        if r.Method == "OPTIONS" {
-            w.WriteHeader(http.StatusOK)
-            return
-        }
-        
-        next.ServeHTTP(w, r)
-    })
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Allow requests from any origin (or specify your dserv origin)
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+		// Handle preflight OPTIONS request
+		if r.Method == "OPTIONS" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 // startHTTPRedirect runs a tiny HTTP server on `addr` that 301-redirects
@@ -548,7 +563,7 @@ Environment:
 			}
 		}
 	}
-	
+
 	// Clear TLS if --no-tls was specified
 	if cfg.NoTLS {
 		cfg.TLSCert = ""
@@ -578,7 +593,7 @@ Environment:
 	}
 
 	mux := http.NewServeMux()
-	
+
 	// Initialize ESS Registry if enabled
 	var essRegistry *ESSRegistry
 	if cfg.ESSRegistryPath != "" {
@@ -606,7 +621,7 @@ Environment:
 			log.Printf("  ESS Backup: every %s (retention: %s, min keep: %d)", cfg.BackupInterval, cfg.BackupRetention, cfg.BackupMinKeep)
 		}
 	}
-	
+
 	if cfg.SetupWorkgroup != "" && !workgroupRe.MatchString(cfg.SetupWorkgroup) {
 		log.Fatalf("--setup-workgroup %q: letters, digits, '.', '_' and '-'", cfg.SetupWorkgroup)
 	}
@@ -653,7 +668,7 @@ Environment:
 		// Bootstrap endpoint: curl -sSL http://server/setup | bash
 		registerBootstrapHandlers(mux, agent)
 		log.Printf("  Bootstrap: /setup (box) · /extio/setup (extio board) · /extio/flash (Teensy 4.x, FRDM-MCXN947)")
-		
+
 		// Start cleanup goroutine
 		go agent.registryCleanupLoop()
 
@@ -696,7 +711,7 @@ Environment:
 	mux.HandleFunc("/api/time/status", agent.auth(agent.handleTimeStatus))
 	mux.HandleFunc("/api/time/role", agent.auth(agent.handleTimeRole))
 	mux.HandleFunc("/api/ess/browse-config", agent.auth(agent.handleESSBrowseConfig))
-	
+
 	// Mesh endpoints (reads from cache)
 	mux.HandleFunc("/api/mesh/peers", agent.auth(agent.handleMeshPeers))
 	if !cfg.ServerMode {
@@ -933,7 +948,7 @@ func (a *Agent) handleWorkgroupPage(w http.ResponseWriter, r *http.Request) {
 	// Extract workgroup from path: /w/brown-sheinberg -> brown-sheinberg
 	workgroup := strings.TrimPrefix(r.URL.Path, "/w/")
 	workgroup = strings.TrimSuffix(workgroup, "/")
-	
+
 	if workgroup == "" {
 		http.Error(w, "Workgroup required: /w/{workgroup}", http.StatusBadRequest)
 		return
@@ -1433,6 +1448,17 @@ func (a *Agent) getSystemInfo() SystemInfo {
 				info.LoadAvg = strings.Join(parts[:3], " ")
 			}
 		}
+		if data, err := os.ReadFile("/proc/version"); err == nil {
+			rel, built, age, ok := parseProcVersion(string(data), time.Now())
+			info.Kernel = rel
+			if ok {
+				info.KernelBuilt = built
+				info.KernelAgeDays = &age
+			}
+		}
+	}
+	if _, err := exec.LookPath("apt-get"); err == nil {
+		info.AptAvailable = true
 	}
 	return info
 }
@@ -2613,6 +2639,22 @@ func (a *Agent) handleWSMessage(msg WSMessage) WSResponse {
 			time.Sleep(500 * time.Millisecond)
 			exec.Command("sudo", "systemctl", "restart", a.selfService).Run()
 		}()
+
+	case "os_check":
+		if err := a.startOSCheck(); err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Success = true
+		resp.Data = map[string]string{"status": "started"}
+
+	case "os_upgrade":
+		if err := a.startOSUpgrade(); err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Success = true
+		resp.Data = map[string]string{"status": "started"}
 	}
 
 	return resp
