@@ -273,6 +273,15 @@ proc on_ess_param_schema_change {dpoint_name value} {
 dservAddExactMatch ess/param_schema
 dpointSetScript ess/param_schema on_ess_param_schema_change
 
+# a failed load publishes no snapshot; release an async config load's flag
+proc on_ess_load_error {dpoint_name value} {
+    if {$value ne "" && [json_get $value severity] eq "error"} {
+        ess::configs::load_failed
+    }
+}
+dservAddExactMatch ess/load_error
+dpointSetScript ess/load_error on_ess_load_error
+
 #=========================================================================
 # Project Commands
 #=========================================================================

@@ -1487,8 +1487,7 @@ class ESSControl {
     updateEssStatus(status) {
         this.state.essStatus = status;
         this.state.essRunning = (status === 'running');
-        const canChangeConfig = (status === 'stopped');
-        this.setControlsEnabled(canChangeConfig);
+        this.setControlsEnabled(status === 'stopped');
         
         if (status === 'loading') {
             this.container.classList.add('ess-loading');
@@ -1503,17 +1502,28 @@ class ESSControl {
         this.updateQueueControls();
         this.renderQueueStatus();
         this.updateConfigRunButtons();
-    }    
+        this._configManager?.refreshGating();
+    }
 
-/**
+// Why a config can't be loaded or opened right now, or '' when it can.
+    // Mirrors ess::configs::load_blocker, which refuses these anyway: this
+    // only says so before the click, instead of after it.
+    _configLoadBlocker() {
+        if (this.state.essRunning) return 'Stop the running task first.';
+        if (this.state.essStatus === 'loading') return 'Wait for the current load to finish.';
+        if (this.state.currentDatafile) return 'Close the datafile first.';
+        return '';
+    }
+
+    /**
      * Update config run button appearance based on queue state
      */
-updateConfigRunButtons() {
+    updateConfigRunButtons() {
         const currentConfig = this.state.queueState?.current_config || '';
         const queueStatus = this.state.queueState?.status || 'idle';
         const running = !!this.state.essRunning;
         // Shown on the row, Open, and Load. Not on the ⋮ menu.
-        const blockedTitle = 'Stop the current running task first.';
+        const blocked = this._configLoadBlocker();
 
         this.container.querySelectorAll('.ess-config-item').forEach(item => {
             const btn = item.querySelector('.ess-config-item-run');
@@ -1524,37 +1534,39 @@ updateConfigRunButtons() {
             const isThisConfig = configName === currentConfig;
             const isActive = isThisConfig && queueStatus !== 'idle';
 
-            // Kept enabled while running so the title actually appears.
+            // Kept enabled while blocked so the title actually appears.
             // A disabled control swallows its tooltip. The click handlers
             // refuse the load instead.
-            item.classList.toggle('is-running', running);
+            item.classList.toggle('load-blocked', !!blocked);
             btn.disabled = false;
             if (loadBtn) loadBtn.disabled = false;
 
             if (isActive) {
+                // the way out of an open file: blocked only while running
                 btn.textContent = 'Close';
-                btn.title = running ? blockedTitle : 'Close datafile and end run';
+                btn.title = running ? 'Stop the running task first.' : 'Close datafile and end run';
                 btn.classList.add('closeable');
+                btn.classList.toggle('blocked', running);
             } else {
                 btn.textContent = 'Open';
-                btn.title = running
-                    ? blockedTitle
-                    : 'Load config, open datafile, ready for Go';
+                btn.title = blocked || 'Load config, open datafile, ready for Go';
                 btn.classList.remove('closeable');
+                btn.classList.toggle('blocked', !!blocked);
             }
 
             if (loadBtn) {
-                loadBtn.title = running ? blockedTitle : 'Load setup only';
+                loadBtn.title = blocked || 'Load setup only';
+                loadBtn.classList.toggle('blocked', !!blocked);
             }
             const nameEl = item.querySelector('.ess-config-item-name');
             const metaEl = item.querySelector('.ess-config-item-meta');
-            if (nameEl) nameEl.title = running ? blockedTitle : '';
-            if (metaEl) metaEl.title = running ? blockedTitle : '';
+            if (nameEl) nameEl.title = blocked;
+            if (metaEl) metaEl.title = blocked;
             // Card padding is also a load click. The ⋮ cluster has its own
             // title so it does not inherit this one.
-            item.title = running ? blockedTitle : '';
+            item.title = blocked;
             const actions = item.querySelector('.ess-config-item-actions');
-            if (actions) actions.title = running ? 'More actions' : '';
+            if (actions) actions.title = blocked ? 'More actions' : '';
         });
     }
 
@@ -1658,16 +1670,19 @@ updateConfigRunButtons() {
     setControlsEnabled(enabled) {
         this.elements.subjectSelect.disabled = !enabled;
         this.elements.manageSubjects.disabled = !enabled;
-        this.elements.systemSelect.disabled = !enabled;
-        this.elements.protocolSelect.disabled = !enabled;
-        this.elements.variantSelect.disabled = !enabled;
-        this.elements.reloadSystem.disabled = !enabled;
-        this.elements.reloadProtocol.disabled = !enabled;
-        this.elements.reloadVariant.disabled = !enabled;
-        this.elements.reloadOptionsBtn.disabled = !enabled;
+
+        // Anything that loads also waits for the datafile to close:
+        // ess::load_system refuses under an open file.
+        const canLoad = enabled && !this.state.currentDatafile;
+        for (const el of [this.elements.systemSelect, this.elements.protocolSelect,
+                          this.elements.variantSelect, this.elements.reloadSystem,
+                          this.elements.reloadProtocol, this.elements.reloadVariant,
+                          this.elements.reloadOptionsBtn]) {
+            el.disabled = !canLoad;
+        }
 
         const optionSelects = this.elements.optionsContainer.querySelectorAll('select');
-        optionSelects.forEach(select => select.disabled = !enabled);
+        optionSelects.forEach(select => select.disabled = !canLoad);
 
         this._applyParamGating();
     }
@@ -3090,8 +3105,13 @@ updateConfigRunButtons() {
             }
         }
 
-        // File-open state gates config params just like running state does.
-        this._applyParamGating();
+        // File-open state gates config params, loads (setup selectors,
+        // config rows, the config manager) and queue starts, just like
+        // running state does. setControlsEnabled re-runs param gating.
+        this.setControlsEnabled(this.state.essStatus === 'stopped');
+        this.updateQueueControls();
+        this.updateConfigRunButtons();
+        this._configManager?.refreshGating();
     }
     
     // =========================================================================
@@ -3332,14 +3352,17 @@ updateConfigRunButtons() {
             // Run button - run or close file
             item.querySelector('.ess-config-item-run')?.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (this.state.essRunning) return;
                 const isThisConfig = this.state.queueState?.current_config === name;
                 const status = this.state.queueState?.status;
                 
                 if (isThisConfig && status !== 'idle') {
-                    // This config is active (running or file open) - close it
+                    // This config is active (running or file open) - close
+                    // it. Closing the file is the way out, so only a run
+                    // blocks it.
+                    if (this.state.essRunning) return;
                     this.closeRun();
                 } else {
+                    // runConfig refuses (and says why) while blocked
                     // Idle - start run
                     this.runConfig(name);
                 }
@@ -3348,7 +3371,6 @@ updateConfigRunButtons() {
             // Load button - load config only (no datafile)
             item.querySelector('.ess-config-item-load')?.addEventListener('click', (e) => {
                 e.stopPropagation();
-                if (this.state.essRunning) return;
                 this.loadConfig(name);
             });
 
@@ -3412,7 +3434,6 @@ updateConfigRunButtons() {
                     e.target.closest('.ess-config-item-load')) {
                     return;
                 }
-                if (this.state.essRunning) return;
                 this.loadConfig(name);
             });
         });
@@ -3523,24 +3544,28 @@ updateConfigRunButtons() {
         }
     }
     
+    // A refused load must not leave the UI "loading": nothing republishes
+    // ess/status for a load ESS never started, so a click during a run used
+    // to sit under the loading overlay until the run ended. Refuse here
+    // (the row explains why), and on any server refusal put back the
+    // status ESS actually has.
     async loadConfig(name) {
-        // A click during a run used to paint "loading" and then sit there
-        // until the block ended: the server refuses immediately, but nothing
-        // republishes ess/status until the run stops, so the overlay never
-        // cleared. Refuse before touching that state.
-        if (this.state.essRunning) return;
+        const why = this._configLoadBlocker();
+        if (why) {
+            this.emit('log', { message: `Not loading ${name}: ${why}`, level: 'warning' });
+            return false;
+        }
+        const was = this.state.essStatus;
         try {
             this.emit('log', { message: `Loading config: ${name}...`, level: 'info' });
-            
-            // Set loading state
             this.updateEssStatus('loading');
-            
             await this.sendConfigCommandAsync(`config_load {${name}}`);
             this.emit('log', { message: `Loaded config: ${name}`, level: 'info' });
+            return true;
         } catch (e) {
             this.emit('log', { message: `Failed to load config: ${e.message}`, level: 'error' });
-            // Restore stopped state on error
-            this.updateEssStatus('stopped');
+            this.updateEssStatus(was);
+            return false;
         }
     }
 
@@ -3549,17 +3574,23 @@ updateConfigRunButtons() {
      * Experimenter presses Go when ready to start
      */
     async runConfig(name) {
-        if (this.state.essRunning) return;
-	try {
+        const why = this._configLoadBlocker();
+        if (why) {
+            this.emit('log', { message: `Not opening ${name}: ${why}`, level: 'warning' });
+            return false;
+        }
+        const was = this.state.essStatus;
+        try {
             this.emit('log', { message: `Preparing config: ${name}...`, level: 'info' });
             this.updateEssStatus('loading');
-            
-            const result = await this.sendConfigCommandAsync(`queue_run_config {${name}}`);
+            await this.sendConfigCommandAsync(`queue_run_config {${name}}`);
             this.emit('log', { message: `Ready: ${name} (press Go to start)`, level: 'info' });
-	} catch (e) {
+            return true;
+        } catch (e) {
             this.emit('log', { message: `Failed to run config: ${e.message}`, level: 'error' });
-            this.updateEssStatus('stopped');
-	}
+            this.updateEssStatus(was);
+            return false;
+        }
     }
     
     /**
@@ -4270,18 +4301,30 @@ updateConfigRunButtons() {
         }
     }
     
+    // `send` reports an error in the other interp as a SUCCESSFUL reply
+    // starting "!TCL_ERROR ", and sendRaw passes that through -- so every
+    // refusal (a load while running, a bad bulk edit) used to reach the
+    // caller as a result and be logged as success. Make it a rejection, the
+    // way evalAsync does.
+    _sendResult(r) {
+        if (typeof r === 'string' && r.startsWith('!TCL_ERROR')) {
+            throw new Error(r.replace(/^!TCL_ERROR\s*/, '').trim() || 'Tcl error');
+        }
+        return r;
+    }
+
     async sendConfigCommandAsync(cmd) {
         if (!this.dpManager.connection.ws || !this.dpManager.connection.connected) {
             throw new Error('Not connected');
         }
-        return await this.dpManager.connection.sendRaw(`send configs {${cmd}}`);
+        return this._sendResult(await this.dpManager.connection.sendRaw(`send configs {${cmd}}`));
     }
     
     async sendEssCommandAsync(cmd) {
         if (!this.dpManager.connection.ws || !this.dpManager.connection.connected) {
             throw new Error('Not connected');
         }
-        return await this.dpManager.connection.sendRaw(`send ess {${cmd}}`);
+        return this._sendResult(await this.dpManager.connection.sendRaw(`send ess {${cmd}}`));
     }
 
     async sendJuicerCommandAsync(cmd) {
@@ -4657,7 +4700,8 @@ updateConfigRunButtons() {
         
         // Start Run: enabled when session selected (real queue), has items, idle/finished/between_runs, ESS not busy
         // For single runs, Start Run is not applicable (use config run button instead)
-        const canStartRun = this.state.selectedQueue && hasItems && (isIdle || isFinished || isBetweenRuns) && !essBusy;
+        const canStartRun = this.state.selectedQueue && hasItems && (isIdle || isFinished || isBetweenRuns) &&
+            !essBusy && !this.state.currentDatafile;
         this.elements.queueBtnStartRun.disabled = !canStartRun;
         
         // Close Run: enabled when run is active (file open) and ESS is stopped (not running, not loading)
@@ -4681,7 +4725,7 @@ updateConfigRunButtons() {
         const essBusy = essRunning || essLoading;
         
         // Can play when ESS is stopped and session is in a "selectable" state
-        const canPlay = !essBusy && 
+        const canPlay = !essBusy && !this.state.currentDatafile &&
             (qs.status === 'idle' || qs.status === 'finished' || qs.status === 'between_runs');
         
         // Can close when ESS is stopped and there's an active run

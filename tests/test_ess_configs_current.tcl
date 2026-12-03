@@ -32,6 +32,9 @@ set ::REPO [file normalize [file join [file dirname [info script]] ..]]
 array set ::DP {}
 proc dservSet { name val } { set ::DP($name) $val }
 proc dservGet { name } { if {[info exists ::DP($name)]} { return $::DP($name) }; return "" }
+proc dservExists { name } { info exists ::DP($name) }
+# the async load hands off to ESS; record what it would have sent
+proc sendNoReply { interp script } { lappend ::SENT "$interp $script" }
 
 # dserv's builtins; flat dicts are all configs store in these columns
 proc dict_to_json { d } {
@@ -82,7 +85,7 @@ foreach p {init_schema project_get_id get update values_equal mark_current
            clear_current current_modified publish_current_modified
            tags_to_json current_variant_args update_from_current
            schema_store schema_get detail_json schema_to_yajl
-           bulk_json set_param_bulk} {
+           bulk_json set_param_bulk load_blocker load load_failed load_clear} {
     pull $p
 }
 namespace eval ess { variable param_types { ANY 0 TIME 1 VARIABLE 2 SUBJECT 3 STORAGE 4 STIM 5 } }
@@ -257,6 +260,33 @@ puts "\nvalues_equal:"
 check "lists of numbers"  [ess::configs::values_equal {1 0.5 0} {1.0 0.50 0}] 1
 check "different words"   [ess::configs::values_equal dpad astick] 0
 check "word vs number"    [ess::configs::values_equal 1 one] 0
+
+puts "\nloads are refused while ESS runs or a data file is open:"
+set ::DP(ess/status) stopped
+set ::DP(ess/datafile) ""
+check "idle: no blocker"           [ess::configs::load_blocker] ""
+set ::DP(ess/status) running
+check "running: refused"           [catch {ess::configs::load forage1} e] 1
+check "...says why"                [string match "*running: stop it first*" $e] 1
+check "...and sent nothing"        [info exists ::SENT] 0
+check "...nor left loading set"    $::ess::configs::loading 0
+set ::DP(ess/status) loading
+check "ESS loading: refused"       [string match "*loading*" [ess::configs::load_blocker]] 1
+set ::DP(ess/status) stopped
+set ::DP(ess/datafile) /data/sally_forage_01.ess
+check "file open: refused"         [catch {ess::configs::load forage1} e] 1
+check "...names the file"          [string match "*sally_forage_01.ess is open: close it first*" $e] 1
+check "...and sent nothing"        [info exists ::SENT] 0
+set ::DP(ess/datafile) ""
+check "closed: loads"              [ess::configs::load forage1] forage1
+check "...handed to ESS"           [string match "ess ::ess::load_config *" [lindex $::SENT 0]] 1
+check "...loading while in flight" $::ess::configs::loading 1
+check "a second load waits"        [string match "*already in progress*" [ess::configs::load_blocker]] 1
+ess::configs::load_failed
+check "ESS failure releases it"    $::ess::configs::loading 0
+check "...and loads again"         [ess::configs::load_blocker] ""
+ess::configs::load_failed
+check "a stray failure is a no-op" $::ess::configs::loading 0
 
 if { $FAIL } { puts "\nSOME CHECKS FAILED"; exit 1 }
 puts "\nall checks passed"

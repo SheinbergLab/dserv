@@ -3284,37 +3284,40 @@ select.ess-param-select {
     background: rgba(124, 138, 255, 0.08);
 }
 
-/* A running task: the row, Open, and Load are not loads. The ⋮ menu stays
-   usable. Buttons stay enabled so the title tooltip is shown; clicks are
-   ignored in ESSControl. */
-.ess-config-item.is-running {
+/* A load is blocked (ESS running or loading, or a datafile open): the row,
+   Open and Load are not loads. The ⋮ menu stays usable, and so does the
+   active config's Close while the file is open and ESS stopped -- it is the
+   way out. Buttons stay enabled so the title tooltip is shown; clicks are
+   refused in ESSControl. */
+.ess-config-item.load-blocked {
     cursor: not-allowed;
 }
 
-.ess-config-item.is-running:not(.active):hover {
+.ess-config-item.load-blocked:not(.active):hover {
     background: transparent;
 }
 
-.ess-config-item.is-running .ess-config-item-actions,
-.ess-config-item.is-running .ess-config-item-actions * {
+.ess-config-item.load-blocked .ess-config-item-actions,
+.ess-config-item.load-blocked .ess-config-item-actions *,
+.ess-config-item.load-blocked .ess-config-item-run:not(.blocked) {
     cursor: pointer;
 }
 
-.ess-config-item.is-running .ess-config-item-run,
-.ess-config-item.is-running .ess-config-item-load {
+.ess-config-item-run.blocked,
+.ess-config-item-load.blocked {
     opacity: 0.5;
     cursor: not-allowed;
 }
 
-.ess-config-item.is-running .ess-config-item-run:hover {
+.ess-config-item-run.blocked:hover {
     background: #238636;
 }
 
-.ess-config-item.is-running .ess-config-item-run.closeable:hover {
+.ess-config-item-run.closeable.blocked:hover {
     background: #fd7e14;
 }
 
-.ess-config-item.is-running .ess-config-item-load:hover {
+.ess-config-item-load.blocked:hover {
     background: rgba(74, 222, 128, 0.1);
     border-color: rgba(74, 222, 128, 0.3);
 }

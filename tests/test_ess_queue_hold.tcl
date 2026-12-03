@@ -128,4 +128,21 @@ check "and logged"           [string match "warning Run held: Paused*" \
                                   [lindex $::ess_queues::logged end]] 1
 
 puts ""
+puts "\nOpen and queue start never stop a run or close a file:"
+namespace eval ess::configs { proc load_blocker {} { return $::BLOCK } }
+proc ::ess_queues::queue_stop {} { incr ::stops }
+foreach p {run_single queue_start} { pull $p }
+set ::stops 0
+set ::BLOCK "data file sally_01.ess is open: close it first"
+set ::ess_queues::state(status) ready
+check "Open refused"                [catch {::ess_queues::run_single forage1} e] 1
+check "...with the reason"          $e "Cannot open forage1: data file sally_01.ess is open: close it first"
+check "...the active run untouched" [list $::stops $::ess_queues::state(status)] {0 ready}
+set ::ess_queues::state(status) idle
+set ::DP(ess/run_state) complete
+set ::BLOCK "ESS is running: stop it first"
+check "queue start refused"         [catch {::ess_queues::queue_start daily} e] 1
+check "...with the reason"          $e "Cannot start queue daily: ESS is running: stop it first"
+check "...run state untouched"      $::DP(ess/run_state) complete
+
 if { $FAIL } { puts "FAILED"; exit 1 } else { puts "all checks passed" }

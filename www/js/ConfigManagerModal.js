@@ -604,8 +604,10 @@ class ConfigManagerModal {
         const dirty = this._isDirty();
         q('save').disabled = !dirty;
         q('revert').disabled = !dirty;
-        q('load').disabled = !has || dirty;
-        q('load').title = dirty ? 'Save or revert first' : 'Load this config into ESS';
+        // the same rule the config list and the server use
+        const blocked = this.ctl._configLoadBlocker?.() || '';
+        q('load').disabled = !has || dirty || !!blocked;
+        q('load').title = dirty ? 'Save or revert first' : (blocked || 'Load this config into ESS');
         q('clone').disabled = !has;
         q('delete').disabled = !has;
         const n = has ? this._paramNames().filter(name => this._row(name).differs).length : 0;
@@ -1077,6 +1079,12 @@ class ConfigManagerModal {
     // =====================================================================
     // live updates from ESSControl
     // =====================================================================
+
+    // ESS started or stopped, or a datafile opened or closed: only what may
+    // be loaded changes, so only the footer needs redrawing
+    refreshGating() {
+        if (this._overlay && this.mode === 'detail') this._renderFooter();
+    }
 
     // the config list, the loaded config, or a running param changed
     refresh() {

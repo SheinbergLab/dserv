@@ -584,7 +584,15 @@ proc ::ess_queues::queue_update_item {queue_name position args} {
 proc ::ess_queues::run_single {config_name args} {
     variable state
     
-    # Stop any active queue
+    # Never by stopping what is running or closing an open file: that used
+    # to happen here, silently, for any caller. The operator stops and
+    # closes first (the Close button, run_close).
+    set why [::ess::configs::load_blocker]
+    if {$why ne ""} {
+        error "Cannot open $config_name: $why"
+    }
+
+    # Clear a finished or paused queue (nothing running, no file open)
     if {$state(status) ne "idle"} {
         queue_stop
     }
@@ -656,6 +664,11 @@ proc ::ess_queues::queue_start {queue_name args} {
     
     if {$state(status) ni {idle finished}} {
         error "Queue already active: $state(queue_name)"
+    }
+    # a queue loads its first config: same rule as any load
+    set why [::ess::configs::load_blocker]
+    if {$why ne ""} {
+        error "Cannot start queue $queue_name: $why"
     }
 
     # A queue must start from known run state: clear whatever the last

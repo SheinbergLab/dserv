@@ -676,6 +676,31 @@ namespace eval ess::configs {
     # Config Load and Run Operations
     #=========================================================================
     
+    # Why a config may not be loaded right now, or "" when it may. A load
+    # tears down and rebuilds the system and the stim, so never while ESS
+    # runs or loads, and never under an open data file -- ESS's load_system
+    # refuses that last case too, but only after this process has committed
+    # to the load (and, for the async path, with nothing ever telling us).
+    # Every entry point that loads (load, run, run_single, queue_start)
+    # asks here first, so a script, another browser and every button get
+    # the same answer.
+    proc load_blocker {} {
+        variable loading
+        if {$loading} {
+            return "a config load is already in progress"
+        }
+        if {[dservExists ess/status]} {
+            switch -- [dservGet ess/status] {
+                running { return "ESS is running: stop it first" }
+                loading { return "ESS is loading: wait for it to finish" }
+            }
+        }
+        if {[dservExists ess/datafile] && [dservGet ess/datafile] ne ""} {
+            return "data file [file tail [dservGet ess/datafile]] is open: close it first"
+        }
+        return ""
+    }
+
     # Load a config into ESS (setup only, no file, no start)
     proc load {name_or_id args} {
         variable loading
@@ -688,14 +713,9 @@ namespace eval ess::configs {
             }
         }
 
-        # Guard: reject if already loading
-        if {$loading} {
-            error "Config load already in progress"
-        }
-
-        # Guard: reject if ESS is running (matches essctrl pattern)
-        if {[dservExists ess/status] && [dservGet ess/status] eq "running"} {
-            error "Cannot load config while running"
+        set why [load_blocker]
+        if {$why ne ""} {
+            error "Cannot load a config: $why"
         }
 
         set config [get $name_or_id -project $project]
@@ -766,6 +786,19 @@ namespace eval ess::configs {
         log info "Config load complete: $config_name"
     }
 
+    # ESS reported a failed load (ess/load_error, severity error). An async
+    # load never gets its snapshot then, so without this the loading flag
+    # stayed set and every later load died on "already in progress".
+    proc load_failed {} {
+        variable loading
+        variable pending_load_info
+        if {!$loading} return
+        set name ""
+        if {$pending_load_info ne ""} { set name [dict get $pending_load_info name] }
+        log warning "Config load failed: $name"
+        load_clear
+    }
+
     # Clear loading state on error (called if snapshot arrives without config source)
     proc load_clear {} {
         variable loading
@@ -788,12 +821,9 @@ namespace eval ess::configs {
             }
         }
 
-        # Guard: reject if loading or running
-        if {$loading} {
-            error "Config load already in progress"
-        }
-        if {[dservExists ess/status] && [dservGet ess/status] eq "running"} {
-            error "Cannot run config while running"
+        set why [load_blocker]
+        if {$why ne ""} {
+            error "Cannot run a config: $why"
         }
 
         set config [get $name_or_id -project $project]
