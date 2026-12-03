@@ -17,6 +17,8 @@
 #   scripts::pull <system> ?version?           -> scripts/sync_result
 #   scripts::push <system> ?-user U? ?-comment C?
 #                 ?-include_libs 0|1? ?-add 0|1?  -> scripts/push_result
+#   scripts::lib_push <file.tm> ?-user U? ?-force 0|1?  -> scripts/push_result
+#   scripts::lib_pull <file.tm>                -> scripts/sync_result
 #   scripts::diff <system> <protocol> <type>   -> scripts/diff
 #   scripts::lib_diff <filename>               -> scripts/diff
 #   scripts::history <system> <protocol> <type> ?limit? -> scripts/history
@@ -617,21 +619,32 @@ namespace eval scripts {
         }
 
         # Dependent shared libs with local changes (see _lib_closure).
+        # The registry's lib PUT is a blind overwrite, so each one passes
+        # the same guard as a single-lib push (_lib_push_check): libs the
+        # registry has moved past this rig's base are held back, with the
+        # reason, instead of riding along. No -force here -- a cold lib
+        # goes up only through its own confirmed push.
         set libs {}
+        set libs_held {}
         set closure [_lib_closure $system]
         if {[llength $closure]} {
-            set lib_status [_lib_local_status [_manifest_libs $data]]
+            set server_libs [_manifest_libs $data]
+            set lib_status [_lib_local_status $server_libs]
             foreach fname $closure {
                 if {![dict exists $lib_status $fname]} continue
                 set st [dict get $lib_status $fname]
                 if {$st eq "modified" || $st eq "local_only"} {
-                    lappend libs $fname
+                    if {[catch {_lib_push_check $fname $server_libs 0} why]} {
+                        lappend libs_held [dict create filename $fname reason $why]
+                    } else {
+                        lappend libs $fname
+                    }
                 }
             }
         }
 
         return [dict create exists $exists changed $changed new $new \
-            missing $missing unchanged $unchanged libs $libs]
+            missing $missing unchanged $unchanged libs $libs libs_held $libs_held]
     }
 
     proc push_preview {system args} {
@@ -664,6 +677,8 @@ namespace eval scripts {
         $obj string unchanged number [dict get $p unchanged]
         $obj string libs
         _str_array $obj [dict get $p libs]
+        $obj string libs_held
+        _obj_array $obj [dict get $p libs_held]
         $obj string ts number [clock seconds]
         $obj map_close
         set json [$obj get]
@@ -861,6 +876,148 @@ namespace eval scripts {
             errors [dict get $result errors]]]
     }
 
+    # ── One shared lib on its own ───────────────────────────────────
+    #
+    # A fix confined to a lib (no script edit) otherwise leaves the
+    # dialog only through a system push that happens to require it, or
+    # `dservctl libs`. These move ONE lib over the same registry
+    # endpoints dservctl libs and sync_libs use:
+    #
+    #   lib_push -> ess::commit_lib  PUT /api/v1/ess/lib/<wg>/<name>/<ver>
+    #   lib_pull -> ess::sync_lib    GET the same, 3-way + displacement
+    #
+    # The registry's lib PUT carries no expectedChecksum (unlike script
+    # PUTs), so a blind push would overwrite whatever another rig pushed
+    # since this one last synced. _lib_push_check is that check, made
+    # here from a fresh manifest: only a lib the cloud has NOT moved past
+    # this rig's base goes up. Cold (no base recorded) needs -force 1,
+    # which the dialog sends only after the operator confirms.
+    #
+    proc _valid_lib_name {filename} {
+        return [regexp {^[A-Za-z0-9_][A-Za-z0-9_.:-]*-[0-9][0-9.]*\.tm$} $filename]
+    }
+
+    # -> new | push | or an error saying why the push is refused.
+    proc _lib_push_check {filename server_libs force} {
+        set project $::ess::current(project)
+        set f [file join $::ess::system_path $project lib $filename]
+        if {![file exists $f]} { error "lib/$filename not found locally" }
+        if {![dict exists $server_libs $filename]} { return new }
+
+        set local_cs [sha256 -file $f]
+        set reg_cs [dict get $server_libs $filename]
+        set manifest [ess::_base_manifest_read [ess::_base_lib_manifest_path $project]]
+        set decision [ess::_base_decide \
+            [ess::_base_entry_get $manifest $filename] $local_cs $reg_cs]
+        switch -- $decision {
+            unchanged  { error "lib/$filename is already in sync with the registry" }
+            keep_local { return push }
+            pull {
+                error "lib/$filename has no local edits; the registry copy is\
+                    newer -- pull it instead"
+            }
+            conflict {
+                error "lib/$filename changed on the registry since this rig last\
+                    synced it -- pull it first (your copy is saved to\
+                    .sync_displaced/), then re-apply your edit"
+            }
+            cold {
+                if {$force} { return push }
+                error "lib/$filename differs from the registry with no common\
+                    ancestor recorded -- pushing would replace the registry copy;\
+                    push it on its own (lib_push -force 1) if yours is newer"
+            }
+        }
+        error "lib/$filename: unexpected sync decision '$decision'"
+    }
+
+    proc lib_push {filename args} {
+        variable state
+        # Exactly one scripts/push_result publication per invocation.
+        if {[catch {
+            _require_registry
+            set user ""
+            set comment ""
+            set force 0
+            foreach {k v} $args {
+                switch -- $k {
+                    -user    { set user $v }
+                    -comment { set comment $v }
+                    -force   { set force $v }
+                    default  { error "lib_push: unknown option $k" }
+                }
+            }
+            if {![_valid_lib_name $filename]} {
+                error "'$filename' is not a <name>-<version>.tm lib"
+            }
+            if {$user eq ""} {
+                catch {
+                    if {[dservExists ess/registry/user]} {
+                        set user [dservGet ess/registry/user]
+                    }
+                }
+            }
+            if {$user eq "" && [info exists ::env(USER)]} { set user $::env(USER) }
+            if {$user ne "" && [ess::_get_user_role $user] eq "viewer"} {
+                error "User '$user' has role 'viewer' and cannot push"
+            }
+            if {$state ne "idle"} { error "scripts subprocess busy ($state)" }
+        } err]} {
+            _publish_result push_result [dict create op lib_push filename $filename \
+                pushed 0 added 0 errors [list $err]]
+            error $err
+        }
+
+        _set_state pushing lib_push
+        if {[catch {
+            set kind [_lib_push_check $filename \
+                [_manifest_libs [_manifest_fetch main 1]] $force]
+            ess::commit_lib $filename $comment $user
+        } err]} {
+            _set_state idle lib_push
+            _publish_result push_result [dict create op lib_push filename $filename \
+                pushed 0 added 0 errors [list $err]]
+            error $err
+        }
+        _manifest_invalidate
+        _set_state idle lib_push
+        catch { dirty }
+        return [_publish_result push_result [dict create op lib_push \
+            filename $filename \
+            pushed [expr {$kind eq "push"}] added [expr {$kind eq "new"}] \
+            errors {}]]
+    }
+
+    proc lib_pull {filename} {
+        variable state
+        if {[catch {
+            _require_registry
+            if {[_ess_running]} { error "Cannot pull while an experiment is running" }
+            if {$state ne "idle"} { error "scripts subprocess busy ($state)" }
+        } err]} {
+            _publish_result sync_result [dict create op lib_pull filename $filename \
+                pulled 0 unchanged 0 errors [list $err]]
+            error $err
+        }
+
+        _set_state syncing lib_pull
+        if {[catch { set result [ess::sync_lib $filename] } err]} {
+            _set_state idle lib_pull
+            _publish_result sync_result [dict create op lib_pull filename $filename \
+                pulled 0 unchanged 0 errors [list $err]]
+            error $err
+        }
+        _manifest_invalidate
+        _set_state idle lib_pull
+        catch { dirty }
+        return [_publish_result sync_result [dict create op lib_pull \
+            filename $filename \
+            pulled [dict get $result pulled] \
+            unchanged [dict get $result unchanged] \
+            decision [dict get $result decision] \
+            errors [dict get $result errors]]]
+    }
+
     # ── Push engine ─────────────────────────────────────────────────
     #
     # Pushes one system's changed scripts (and, with -add 1, new ones —
@@ -1004,6 +1161,11 @@ namespace eval scripts {
                 } else {
                     incr lib_pushed
                 }
+            }
+            # Held back by the overwrite guard (see _push_scan): reported,
+            # never pushed.
+            foreach h [dict get $p libs_held] {
+                lappend errors "held back: [dict get $h reason]"
             }
         }
 

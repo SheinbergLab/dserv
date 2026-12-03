@@ -819,31 +819,8 @@ namespace eval ess {
             }
 
             # Pull full lib content
-            set lib_url "${registry_url}/api/v1/ess/lib/${registry_workgroup}/${name}/${version}"
-
             if {[catch {
-                set lib_response [https_get $lib_url]
-                set lib_data [json_to_dict $lib_response]
-                set content [dict get $lib_data content]
-
-                # Ensure lib directory exists
-                if {![file exists $lib_dir]} {
-                    mkdir_matching_owner $lib_dir
-                }
-
-                set lib_relpath [file join $project lib $filename]
-                if {$decision eq "conflict" || $decision eq "cold"} {
-                    _sync_displace_file $local_file $lib_relpath
-                    if {$decision eq "conflict"} {
-                        ess_warning "  CONFLICT (local and registry both changed): $filename\
-                            — local saved to .sync_displaced" "sync"
-                    }
-                }
-
-                set f [open $local_file w]
-                puts -nonewline $f $content
-                close $f
-                fix_file_ownership $local_file
+                _lib_fetch_write $lib_dir $project $filename $name $version $decision
                 incr pulled
                 _base_entry_set manifest $filename $server_checksum $version "sync"
                 set manifest_dirty 1
@@ -887,6 +864,119 @@ namespace eval ess {
         return [dict create pulled $pulled unchanged $unchanged errors $errors \
                     deleted_upstream [dict get $gone prune] \
                     deleted_upstream_edited [dict get $gone edited]]
+    }
+
+    # Fetch one lib's content from the registry and write it into lib/.
+    # When the 3-way decision says the local copy holds edits (conflict,
+    # or cold: no ancestor to tell), it is displaced to .sync_displaced
+    # first. Errors propagate; the caller owns the base manifest.
+    proc _lib_fetch_write {lib_dir project filename name version decision} {
+        variable registry_url
+        variable registry_workgroup
+
+        set lib_url "${registry_url}/api/v1/ess/lib/${registry_workgroup}/${name}/${version}"
+        set lib_response [https_get $lib_url]
+        set lib_data [json_to_dict $lib_response]
+        set content [dict get $lib_data content]
+
+        # Ensure lib directory exists
+        if {![file exists $lib_dir]} {
+            mkdir_matching_owner $lib_dir
+        }
+
+        set local_file [file join $lib_dir $filename]
+        set lib_relpath [file join $project lib $filename]
+        if {$decision eq "conflict" || $decision eq "cold"} {
+            _sync_displace_file $local_file $lib_relpath
+            if {$decision eq "conflict"} {
+                ess_warning "  CONFLICT (local and registry both changed): $filename\
+                    — local saved to .sync_displaced" "sync"
+            }
+        }
+
+        set f [open $local_file w]
+        puts -nonewline $f $content
+        close $f
+        fix_file_ownership $local_file
+    }
+
+    # ── Pull one shared lib ───────────────────────────────────────────
+    #
+    # sync_libs for a single file: the same registry endpoints and the
+    # same 3-way rule. A lib edited here that the registry has not moved
+    # past (keep_local) is refused -- there is nothing to pull, and
+    # pulling would only throw the edit away; conflict/cold displace
+    # the local copy to .sync_displaced before overwriting.
+    #
+    # Returns dict: pulled <0|1> unchanged <0|1> decision <d> errors <list>
+    #
+    proc sync_lib {filename} {
+        variable system_path
+        variable registry_url
+        variable registry_workgroup
+        variable current
+
+        if {$registry_url eq ""} {
+            error "Registry URL not configured"
+        }
+        if {$filename eq "" || [string first / $filename] >= 0 ||
+            [string first \\ $filename] >= 0 || ![string match *.tm $filename]} {
+            error "invalid lib name '$filename'"
+        }
+
+        set project $current(project)
+        set lib_dir [file join $system_path $project lib]
+        _refuse_foreign_tree "pull lib $filename" \
+            [list [_manifest_workgroup [_base_lib_manifest_path $project]]] \
+            $lib_dir
+
+        set url "${registry_url}/api/v1/ess/libs?workgroup=${registry_workgroup}"
+        set data [json_to_dict [https_get $url]]
+
+        set entry {}
+        foreach lib [dict get $data libs] {
+            if {[dict get $lib filename] eq $filename} { set entry $lib; break }
+        }
+        if {$entry eq ""} {
+            error "lib $filename is not on the registry"
+        }
+        set server_checksum [dict get $entry checksum]
+        set name [dict get $entry name]
+        set version [dict get $entry version]
+
+        set manifest_path [_base_lib_manifest_path $project]
+        set manifest [_base_manifest_read $manifest_path]
+
+        set local_file [file join $lib_dir $filename]
+        set local_checksum ""
+        if {[file exists $local_file]} {
+            set local_checksum [sha256 -file $local_file]
+        }
+
+        if {$local_checksum eq $server_checksum} {
+            if {[_base_entry_get $manifest $filename] ne $server_checksum} {
+                _base_entry_set manifest $filename $server_checksum $version "sync"
+                _base_manifest_write $manifest_path $manifest
+            }
+            return [dict create pulled 0 unchanged 1 decision unchanged errors {}]
+        }
+
+        if {$local_checksum eq ""} {
+            set decision pull
+        } else {
+            set decision [_base_decide [_base_entry_get $manifest $filename] \
+                              $local_checksum $server_checksum]
+        }
+        if {$decision eq "keep_local"} {
+            error "lib/$filename has local edits and the registry copy is\
+                unchanged -- nothing to pull (push it instead)"
+        }
+
+        _lib_fetch_write $lib_dir $project $filename $name $version $decision
+        _base_entry_set manifest $filename $server_checksum $version "sync"
+        _base_manifest_write $manifest_path $manifest
+        ess_info "  Pulled lib: $filename ($decision)" "sync"
+        return [dict create pulled 1 unchanged 0 decision $decision errors {}]
     }
 
     # Local libs whose registry copy is gone, classified from the lib base

@@ -5965,6 +5965,17 @@ select.ess-param-select {
     color: var(--ess-text-muted);
 }
 
+/* Single-lib push/pull: they change files or the cloud, unlike diff */
+.ess-sync-action-lib-push,
+.ess-sync-action-lib-pull {
+    font-weight: 600;
+}
+
+.ess-sync-held-list {
+    margin: 4px 0 4px 16px;
+    padding: 0;
+}
+
 .ess-sync-action-stash:hover {
     color: var(--ess-error, #f87171);
 }
