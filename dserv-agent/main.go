@@ -223,6 +223,10 @@ type AgentInfo struct {
 	Version   string `json:"version"`
 	Uptime    string `json:"uptime"`
 	StartTime string `json:"startTime"`
+	// AllowReboot is --allow-reboot: without it /api/system/reboot answers
+	// 403, and the panel disables its reboot buttons and says why. Agents
+	// before this field leave it absent, which the panel treats as unknown.
+	AllowReboot bool `json:"allowReboot"`
 }
 
 type ServiceInfo struct {
@@ -1338,6 +1342,8 @@ func (a *Agent) getStatus() StatusInfo {
 			Version:   version,
 			Uptime:    time.Since(startTime).Round(time.Second).String(),
 			StartTime: startTime.Format(time.RFC3339),
+
+			AllowReboot: a.cfg.AllowReboot,
 		},
 		Dserv:    a.getDservStatus(),
 		System:   a.getSystemInfo(),

@@ -83,6 +83,13 @@ func TestNewerKernelInstalled(t *testing.T) {
 	if got := newestKernel("6.1.0-28-amd64", deb, less); got != "6.1.0-29-amd64" {
 		t.Fatalf("amd64: got %q", got)
 	}
+	// A kernel no package owns (officepi's own build, booted by kernel= in
+	// config.txt): packaged images are never booted, so no reboot helps.
+	officepi := []string{"linux-image-6.18.29+rpt-rpi-2712", "linux-image-6.18.65+rpt-rpi-2712",
+		"linux-image-6.18.65+rpt-rpi-v8", "linux-image-rpi-2712", "linux-image-rpi-v8"}
+	if got := newestKernel("6.18.33-v8-16k-SheinbergLab+", officepi, less); got != "" {
+		t.Fatalf("custom kernel: got %q, want no reboot", got)
+	}
 }
 
 // Only installed packages count: a removed kernel with its config files

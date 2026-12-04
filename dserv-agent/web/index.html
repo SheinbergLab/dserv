@@ -1159,7 +1159,7 @@ body.solo .agent-panel {
 		 <div class="panel-section">
                      <div class="panel-section-title">System Actions</div>
                      <div class="panel-btn-group">
-			 <button class="panel-btn warning" onclick="app.reboot()">Reboot System</button>
+			 <button class="panel-btn warning" onclick="app.reboot()" ${this.rebootAttrs()}>Reboot System</button>
 			 <button class="panel-btn secondary" onclick="app.restartAgent()">Restart Agent</button>
 			 <button class="panel-btn secondary" onclick="app.refreshPanel()">Refresh</button>
                      </div>
@@ -1651,12 +1651,30 @@ body.solo .agent-panel {
              if (countEl) countEl.textContent = `${matches.length} match${matches.length !== 1 ? 'es' : ''}`;
 	 }
 	 
+	 // The agent reboots only with --allow-reboot. allowReboot is false when
+	 // the agent says it runs without it; undefined from an agent too old to
+	 // say, which is left to the answer below.
+	 rebootAttrs() {
+             return this.panelStatus?.agent?.allowReboot === false
+		   ? 'disabled title="Reboot is off on this box: its dserv-agent runs without --allow-reboot. Reboot it over ssh, or add the flag to the agent unit."'
+		   : '';
+	 }
+
 	 reboot() {
+             if (this.panelStatus?.agent?.allowReboot === false) return;
              if (!confirm('Reboot this system?')) return;
              const h = this.panelNode?.isLocal ? 'localhost' : this.panelNode?.ip; 
+             // fetch resolves on a 403 too: a refused reboot used to toast
+             // "Reboot scheduled" and close the panel.
              fetch(`http://${h}:${CONFIG.agentPort}/api/system/reboot`,{method:'POST'})
-		 .then(()=>{this.showToast('Reboot scheduled','success');this.closePanel();})
-		 .catch(()=>this.showToast('Reboot failed','error')); 
+		 .then(async r => {
+                     if (r.ok) { this.showToast('Reboot scheduled','success'); this.closePanel(); return; }
+                     const why = r.status === 403
+			   ? 'Reboot is off on this box (its agent runs without --allow-reboot)'
+			   : `Reboot failed: HTTP ${r.status} ${(await r.text()).trim()}`;
+                     this.showToast(why, 'error');
+		 })
+		 .catch(()=>this.showToast('Reboot failed: no answer from the agent','error')); 
 	 }
 
 	 // Right-hand cell of the System grid: kernel and the build day under it.
@@ -1728,7 +1746,7 @@ body.solo .agent-panel {
              const running = this.osRunning(os);
              if (os.reboot) {
 		 rows.push(`<div class="os-row os-warn"><span><strong>Reboot needed:</strong> ${this.esc(os.reboot)}</span>
-		     <button class="panel-btn warning os-row-btn" onclick="app.reboot()">Reboot…</button></div>`);
+		     <button class="panel-btn warning os-row-btn" onclick="app.reboot()" ${this.rebootAttrs()}>Reboot…</button></div>`);
              }
              if (running === 'upgrade') {
 		 rows.push(`<div class="os-row"><span>Upgrading packages in <code>dserv-os-upgrade</code>. It keeps running if this panel closes.</span>

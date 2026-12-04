@@ -799,9 +799,16 @@ func dpkgVersionLess(a, b string) bool {
 // name and are ignored. On a Pi, only images for the running flavor
 // (rpi-2712, rpi-v8) count, so the other model's kernel does not ask for a
 // reboot.
+//
+// Only when the running kernel is itself a package's (linux-image-<running>
+// installed). A box booting its own build -- officepi runs
+// 6.18.33-v8-16k-SheinbergLab+ through kernel= in config.txt -- never boots
+// the packaged images, so no reboot would pick one up, and "reboot needed"
+// would sit there through every reboot. apt keeps the running kernel's
+// package installed, so a packaged box always passes this.
 func newestKernel(running string, packages []string, less func(a, b string) bool) string {
 	running = strings.TrimSpace(running)
-	if running == "" || less == nil {
+	if running == "" || less == nil || !containsString(packages, "linux-image-"+running) {
 		return ""
 	}
 	flavor := ""
