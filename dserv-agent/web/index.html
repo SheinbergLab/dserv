@@ -1660,13 +1660,23 @@ body.solo .agent-panel {
 		   : '';
 	 }
 
+	 // An agent endpoint for the panel's node. The local panel is the agent
+	 // that served this page, so same-origin: it used to be
+	 // http://localhost:80, and "localhost" is the BROWSER's machine -- a
+	 // reboot clicked on pi4dev's page from a Mac went to the Mac's own
+	 // agent (refused there only because it ran without --allow-reboot).
+	 agentURL(node, path) {
+             if (!node || node.isLocal) return path;
+             const host = node.ip || node.ipAddress || (node.id.toLowerCase() + '.local');
+             return `http://${host}:${CONFIG.agentPort}${path}`;
+	 }
+
 	 reboot() {
              if (this.panelStatus?.agent?.allowReboot === false) return;
              if (!confirm('Reboot this system?')) return;
-             const h = this.panelNode?.isLocal ? 'localhost' : this.panelNode?.ip; 
              // fetch resolves on a 403 too: a refused reboot used to toast
              // "Reboot scheduled" and close the panel.
-             fetch(`http://${h}:${CONFIG.agentPort}/api/system/reboot`,{method:'POST'})
+             fetch(this.agentURL(this.panelNode, '/api/system/reboot'),{method:'POST'})
 		 .then(async r => {
                      if (r.ok) { this.showToast('Reboot scheduled','success'); this.closePanel(); return; }
                      const why = r.status === 403
