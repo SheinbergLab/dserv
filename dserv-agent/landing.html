@@ -241,7 +241,7 @@
           <label class="check"><input type="checkbox" id="reinstall">
             <span><span class="t">Reinstall components</span><span class="d">Even those already at the current version: repairs a broken install.</span></span></label>
           <label class="check"><input type="checkbox" id="reboot">
-            <span><span class="t">Allow reboot from the panel</span><span class="d">The agent&rsquo;s Reboot button works on this box. It reboots whatever is running, experiment included. Later runs keep the choice.</span></span></label>
+            <span><span class="t">Allow reboot from the panel</span><span class="d">The agent&rsquo;s Reboot button works on this box. It reboots whatever is running, experiment included. Starts at the box type&rsquo;s default; a change here is recorded on the box and later runs keep it.</span></span></label>
         </div>
       </div>
 
@@ -402,15 +402,15 @@
   var S = {
     mode: 'setup', profile: 'incage', with: [], mirror: '',
     wg: '', scripts: false, user: '', sp: '', tr: 'keep', tra: '',
-    dry: false, reinstall: false, reboot: false,
+    dry: false, reinstall: false, reboot: '',   // reboot: '' = the profile's default, else 'on'/'off'
     swg: '', suser: '', ssp: '', sdry: false,
     ctr: 'tools', ctra: '',
     tboard: 'teensy40', tdry: false,
     wget: false
   };
-  var KEYS = { mode: 'm', profile: 'p', mirror: 'rig', wg: 'wg', user: 'u', sp: 'sp', tr: 'tr', tra: 'ta',
+  var KEYS = { mode: 'm', profile: 'p', mirror: 'rig', wg: 'wg', reboot: 'rb', user: 'u', sp: 'sp', tr: 'tr', tra: 'ta',
                swg: 'swg', suser: 'su', ssp: 'ssp', ctr: 'ctr', ctra: 'cta', tboard: 'tb' };
-  var FLAGS = { scripts: 's', dry: 'dry', reinstall: 're', reboot: 'rb', sdry: 'sdry', tdry: 'tdry', wget: 'wget' };
+  var FLAGS = { scripts: 's', dry: 'dry', reinstall: 're', sdry: 'sdry', tdry: 'tdry', wget: 'wget' };
   var TEENSY = { teensy40: 'Teensy 4.0', teensy41: 'Teensy 4.1', frdm_mcxn947: 'FRDM-MCXN947' };  // every /extio/flash board
 
   var DEFAULTS = JSON.parse(JSON.stringify(S));
@@ -424,6 +424,7 @@
     Object.keys(KEYS).forEach(function (k) { if (q.has(KEYS[k])) S[k] = q.get(KEYS[k]); });
     Object.keys(FLAGS).forEach(function (k) { S[k] = q.get(FLAGS[k]) === '1'; });
     if (q.get('w')) S.with = q.get('w').split(',').filter(Boolean);
+    if (S.reboot !== 'on' && S.reboot !== 'off') S.reboot = '';
     return true;
   }
   function writeHash() {
@@ -470,6 +471,9 @@
   }
   function profMirror() { return prof().stimMode === 'mirror'; }
   function profScripts() { return !!prof().scripts; }
+  function profReboot() { return !!prof().allowReboot; }
+  // Panel reboot as this run leaves it on a box with no choice recorded.
+  function rebootOn() { return S.reboot ? S.reboot === 'on' : profReboot(); }
 
   function setupCommand(warn, does) {
     var plan = plans[S.profile];
@@ -513,7 +517,8 @@
     }
     if (S.dry) flags.push([P('--dry-run')]);
     if (S.reinstall) flags.push([P('--reinstall')]);
-    if (S.reboot) flags.push([P('--allow-reboot')]);
+    if (S.reboot === 'on') flags.push([P('--allow-reboot')]);
+    if (S.reboot === 'off') flags.push([P('--no-allow-reboot')]);
     if (flags.length) {
       parts.push(P(' -s --'));
       flags.forEach(function (f) { parts.push(P(' ')); parts.push.apply(parts, f); });
@@ -564,9 +569,12 @@
       none: 'Clears the declared time role.'
     }[S.tr] || 'Declares and applies time role <strong>' + esc(S.tr + ' ' + (S.tra || '\u2026')) + '</strong> (recorded in <code>box.conf</code>).' });
     if (S.reinstall) does.push({ html: 'Reinstalls every component, even at the current version.' });
-    does.push({ html: S.reboot
+    does.push({ html: S.reboot === 'on'
       ? 'Lets the agent\u2019s panel <strong>reboot</strong> this box (<code>--allow-reboot</code>).'
-      : 'Leaves panel reboot as the box has it (off on a new box).' });
+      : S.reboot === 'off'
+      ? 'Turns the agent\u2019s panel reboot <strong>off</strong> (<code>--no-allow-reboot</code>).'
+      : 'Panel reboot: a box that has made its choice keeps it; a new one gets ' +
+        (profReboot() ? '<strong>on</strong> (this box type\u2019s default).' : '<strong>off</strong>.') });
     does.push({ html: 'Re-runs itself under <code>sudo</code> (asks for a password). Debian/Ubuntu only.' });
     if (S.dry) does.push({ cls: 'dry', html: '<strong>Dry run:</strong> prints each step and changes nothing.' });
     return parts;
@@ -807,7 +815,7 @@
     document.querySelectorAll('input[name=profile]').forEach(function (r) { r.checked = r.value === S.profile; });
     $('mirror').value = S.mirror; $('wg').value = S.wg; $('scripts').checked = S.scripts;
     $('user').value = S.user; $('sp').value = S.sp; $('tr').value = S.tr; $('tra').value = S.tra;
-    $('dry').checked = S.dry; $('reinstall').checked = S.reinstall; $('reboot').checked = S.reboot;
+    $('dry').checked = S.dry; $('reinstall').checked = S.reinstall;
     $('s-wg').value = S.swg; $('s-user').value = S.suser; $('s-sp').value = S.ssp; $('s-dry').checked = S.sdry;
     $('c-tr').value = S.ctr; $('c-tra').value = S.ctra; $('wget').checked = S.wget;
     document.querySelectorAll('input[name=tboard]').forEach(function (r) { r.checked = r.value === S.tboard; });
@@ -831,6 +839,8 @@
     $('scripts').checked = S.scripts || ps;
     $('scripts').disabled = ps;
     $('scripts-more').hidden = !(S.scripts || ps);
+    if (S.reboot && (S.reboot === 'on') === profReboot()) S.reboot = '';
+    $('reboot').checked = rebootOn();
     roleField(S.tr, 'tra-field', 'tra-label', 'tra');
     roleField(S.ctr, 'c-tra-field', 'c-tra-label', 'c-tra');
     $('tr-hint').textContent = {
@@ -848,7 +858,7 @@
 
   var TEXT = { mirror: 'mirror', wg: 'wg', user: 'user', sp: 'sp', tra: 'tra',
                's-wg': 'swg', 's-user': 'suser', 's-sp': 'ssp', 'c-tra': 'ctra' };
-  var BOOL = { scripts: 'scripts', dry: 'dry', reinstall: 'reinstall', reboot: 'reboot', 's-dry': 'sdry', 't-dry': 'tdry', wget: 'wget' };
+  var BOOL = { scripts: 'scripts', dry: 'dry', reinstall: 'reinstall', 's-dry': 'sdry', 't-dry': 'tdry', wget: 'wget' };
 
   $('cfg').addEventListener('input', onChange);
   $('cfg').addEventListener('change', onChange);
@@ -865,6 +875,8 @@
     }
     else if (TEXT[id]) S[TEXT[id]] = t.value.trim();
     else if (BOOL[id]) S[BOOL[id]] = t.checked;
+    // Only a change from the profile's default is a flag.
+    else if (id === 'reboot') S.reboot = t.checked === profReboot() ? '' : (t.checked ? 'on' : 'off');
     else if (id === 'tr') S.tr = t.value;
     else if (id === 'c-tr') S.ctr = t.value;
     if (id === 'wg' || id === 's-wg') store.set('wg', t.value.trim());

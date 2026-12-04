@@ -57,13 +57,21 @@ type BootstrapProfile struct {
 	// back to computing locally. Nobody edits scripts on such a box, so the
 	// sync's "registry copy wins" is exactly right there.
 	Scripts bool `json:"scripts,omitempty"`
+
+	// AllowReboot means the agent's panel may reboot the box (the agent's
+	// --allow-reboot) unless someone said otherwise: a unit that already
+	// records a choice -- --allow-reboot, or --allow-reboot=false from
+	// --no-allow-reboot -- keeps it. Elsewhere reboot stays off until
+	// --allow-reboot asks. An in-cage box has nobody at a keyboard beside
+	// it, and a reboot is what an OS upgrade asks for.
+	AllowReboot bool `json:"allowReboot,omitempty"`
 }
 
 // BootstrapConfig holds parameters for generating the bootstrap script
 type BootstrapConfig struct {
-	ServerURL        string
-	DefaultWG        string
-	Version          string
+	ServerURL string
+	DefaultWG string
+	Version   string
 	// Both carry the JSON ALREADY shell-quoted (shellQuote), so the template
 	// interpolates them bare. A component's detectCmd or description can hold
 	// a single quote -- one did, and it truncated the assignment mid-JSON and
@@ -75,6 +83,7 @@ type BootstrapConfig struct {
 	TimeRole         string // ?time_role= seed for TIME_ROLE; whitelist-validated
 	MirrorRig        string // ?mirror= seed for MIRROR_RIG (a host); validated
 	SyncScripts      bool   // the profile syncs scripts by default (BootstrapProfile.Scripts)
+	AllowReboot      bool   // panel reboot on by default (BootstrapProfile.AllowReboot)
 
 	// With is the optional add-ons this run opts the box into (?with=, plus
 	// any optional component a ?components= list names), space-separated,
@@ -136,6 +145,7 @@ var defaultProfiles = []BootstrapProfile{
 		Title:       "In-cage rig",
 		Description: "Full in-cage data acquisition box (dserv + stim2 + dlsh)",
 		Components:  []string{"*"},
+		AllowReboot: true,
 	},
 	{
 		// Alias for incage: a development box wants all three components too.
@@ -274,6 +284,17 @@ func (a *Agent) profileStimMode(profileName string) string {
 		}
 	}
 	return ""
+}
+
+// profileAllowReboot reports whether this profile turns the agent's panel
+// reboot on by default. Unknown profiles and ?components= runs do not.
+func (a *Agent) profileAllowReboot(profileName string) bool {
+	for _, p := range a.getProfiles() {
+		if strings.EqualFold(p.Name, profileName) {
+			return p.AllowReboot
+		}
+	}
+	return false
 }
 
 // profileScripts reports whether this profile syncs the workgroup's scripts
@@ -457,9 +478,12 @@ SYNC_SCRIPTS=$PROFILE_SCRIPTS
 SKIP_SCRIPTS=false
 SCRIPTS_ONLY=false
 REINSTALL=false
-# Opt-in only: the agent's reboot button reboots whatever the box is doing,
-# experiment included. Without the flag a run leaves the unit's choice alone.
-ALLOW_REBOOT=false
+# The agent's panel reboot (its --allow-reboot): it reboots whatever the box
+# is doing, experiment included. REBOOT_ARG is this run's word on it (on/off,
+# empty = none). Without one, a unit that records a choice keeps it, and a
+# unit that records none gets the profile's default (PROFILE_REBOOT).
+PROFILE_REBOOT={{if .AllowReboot}}true{{else}}false{{end}}
+REBOOT_ARG=""
 ESS_USER_ARG=""
 
 while [[ $# -gt 0 ]]; do
@@ -487,7 +511,8 @@ while [[ $# -gt 0 ]]; do
             fi
             shift ;;
         --reinstall)   REINSTALL=true; shift ;;
-        --allow-reboot) ALLOW_REBOOT=true; shift ;;
+        --allow-reboot)    REBOOT_ARG=on; shift ;;
+        --no-allow-reboot) REBOOT_ARG=off; shift ;;
         --help|-h)
             echo "dserv bootstrap - provision a data acquisition box"
             echo ""
@@ -534,9 +559,11 @@ while [[ $# -gt 0 ]]; do
             echo "                       (companion); elsewhere the default, inert"
             echo "  --reinstall          Reinstall components even when already at the"
             echo "                       target version (repairs a broken install)"
-            echo "  --allow-reboot       Let the agent's panel reboot this box (adds"
-            echo "                       --allow-reboot to its unit). Off unless asked;"
-            echo "                       later runs without it keep the box's choice"
+            echo "  --allow-reboot       Let the agent's panel reboot this box"
+            echo "  --no-allow-reboot    ...or not. Recorded in the agent's unit, and"
+            echo "                       later runs without either keep it. A box with"
+            echo "                       no choice recorded gets its profile's default:"
+            echo "                       on for incage, off elsewhere"
             echo "  --help               Show this help"
             echo ""
             echo "Profiles (set via URL, e.g. /setup?profile=server):"
@@ -908,9 +935,44 @@ set_agent_flag() {
     fi
 }
 
-# A value-less switch (--allow-reboot) in the unit, uncommented.
-agent_has_switch() {
-    grep -qE "^[^#]*[[:space:]]$1([[:space:]=]|$)" "$2"
+# What the unit says about --allow-reboot: on, off (--allow-reboot=false,
+# which --no-allow-reboot writes so the choice is RECORDED, and a profile
+# that defaults on does not flip it back), or unset. Values are Go's
+# ParseBool's. Commented-out lines say nothing.
+agent_reboot_state() {
+    if grep -qE '^[^#]*[[:space:]]--allow-reboot=(false|FALSE|False|f|F|0)([[:space:]]|$)' "$1"; then
+        echo off
+    elif grep -qE '^[^#]*[[:space:]]--allow-reboot(=[^[:space:]]*)?([[:space:]]|$)' "$1"; then
+        echo on
+    else
+        echo unset
+    fi
+}
+
+# What this run should make it: the run's own word, else the profile's
+# default for a unit (or none yet) that records no choice, else nothing.
+reboot_wanted() {
+    if [[ -n "$REBOOT_ARG" ]]; then echo "$REBOOT_ARG"; return; fi
+    if $PROFILE_REBOOT && { [[ ! -f "$1" ]] || [[ $(agent_reboot_state "$1") == unset ]]; }; then
+        echo on
+    fi
+}
+
+# Make the unit say on or off. A change is made IN PLACE (the token swaps for
+# --allow-reboot=false and back) rather than by deleting it, which could leave
+# a continuation line dangling into the next directive.
+set_agent_reboot() {
+    local f="$1" want="$2" have tok=--allow-reboot
+    have=$(agent_reboot_state "$f")
+    [[ "$have" == "$want" ]] && return 0
+    [[ "$want" == off ]] && tok=--allow-reboot=false
+    if [[ "$have" == unset ]]; then
+        add_agent_arg "$f" "$tok"
+        ok "  ${tok} (added)"
+    else
+        sed_inplace "/^[[:space:]]*#/!s/([[:space:]])--allow-reboot(=[^[:space:]]*)?([[:space:]]|$)/\1${tok}\3/" "$f"
+        ok "  panel reboot: ${have} -> ${want}"
+    fi
 }
 
 check_not_registry() {
@@ -976,7 +1038,8 @@ check_root() {
             # an opt-out must ride along or the root run would sync anyway.
             $SKIP_SCRIPTS         && fwd+=(--skip-scripts)
             $REINSTALL            && fwd+=(--reinstall)
-            $ALLOW_REBOOT         && fwd+=(--allow-reboot)
+            [[ "$REBOOT_ARG" == on ]]  && fwd+=(--allow-reboot)
+            [[ "$REBOOT_ARG" == off ]] && fwd+=(--no-allow-reboot)
 
             # Re-fetch into a variable and CHECK IT, rather than substituting
             # the download straight into bash -c.
@@ -1437,9 +1500,12 @@ step_configure_agent() {
     local wg_arg=""
     [[ -n "$WORKGROUP" ]] && wg_arg=" \\
     --workgroup ${WORKGROUP}"
-    local rb_arg=""
-    $ALLOW_REBOOT && rb_arg=" \\
+    local rb_want rb_arg=""
+    rb_want=$(reboot_wanted "$svc_file")
+    [[ "$rb_want" == on ]]  && rb_arg=" \\
     --allow-reboot"
+    [[ "$rb_want" == off ]] && rb_arg=" \\
+    --allow-reboot=false"
 
     if [[ ! -f "$svc_file" ]]; then
         # No service file (standalone install) — create one
@@ -1469,7 +1535,8 @@ EOF
         # Converge its four managed flags on what this run declares, leaving
         # every other flag alone -- --no-tls, --allow-reboot and --listen are
         # site decisions this script has no business overwriting (the one
-        # exception: --allow-reboot is ADDED when this run asks for it).
+        # exception: --allow-reboot, when this run or the profile's default
+        # says so -- see reboot_wanted).
         #
         # Backed up first: a unit this script mangles is a box that cannot
         # start its own agent, which is the failure with no way back in.
@@ -1481,15 +1548,13 @@ EOF
         [[ -n "$WORKGROUP" ]] && set_agent_flag "$svc_file" --workgroup "${WORKGROUP}"
         set_agent_flag "$svc_file" --service    "${svc_primary}"
         set_agent_flag "$svc_file" --components /etc/dserv-agent/components.json
-        # Added when asked, never removed: a run without --allow-reboot keeps
-        # what the box has (turning it off is a hand edit of the unit).
-        if $ALLOW_REBOOT && ! agent_has_switch --allow-reboot "$svc_file"; then
-            add_agent_arg "$svc_file" --allow-reboot
-            ok "  --allow-reboot (added)"
-        fi
+        [[ -n "$rb_want" ]] && set_agent_reboot "$svc_file" "$rb_want"
     fi
-    if ! $DRY_RUN && ! agent_has_switch --allow-reboot "$svc_file"; then
-        info "Panel reboot is off on this box (re-run with --allow-reboot to turn it on)"
+    if ! $DRY_RUN; then
+        case $(agent_reboot_state "$svc_file") in
+            on) info "Panel reboot is on (--no-allow-reboot turns it off)" ;;
+            *)  info "Panel reboot is off (--allow-reboot turns it on)" ;;
+        esac
     fi
 
     run systemctl daemon-reload
@@ -2437,21 +2502,23 @@ func init() {
 // GET /setup - serve the bootstrap install script
 //
 // Query parameters:
-//   profile    - named profile (default: "incage")
-//   components - explicit comma-separated component IDs (overrides profile)
-//   workgroup  - the script's default workgroup (the --workgroup flag DECLARES one)
-//   with       - optional add-ons to install now (stim2-render)
-//   mirror     - the rig a mirror- or companion-profile box shows
-//   time_role  - declared time role ("client eth0"); --time-role overrides
+//
+//	profile    - named profile (default: "incage")
+//	components - explicit comma-separated component IDs (overrides profile)
+//	workgroup  - the script's default workgroup (the --workgroup flag DECLARES one)
+//	with       - optional add-ons to install now (stim2-render)
+//	mirror     - the rig a mirror- or companion-profile box shows
+//	time_role  - declared time role ("client eth0"); --time-role overrides
 //
 // GET /setup/plan takes the same parameters and reports, as JSON, what the
 // script they select would install, offer and turn off (the landing page's
 // configurator).
 //
 // Examples:
-//   curl -sSL http://server/setup | bash              # incage profile (all)
-//   curl -sSL http://server/setup?profile=server | bash
-//   curl -sSL http://server/setup?components=dserv,dlsh | bash
+//
+//	curl -sSL http://server/setup | bash              # incage profile (all)
+//	curl -sSL http://server/setup?profile=server | bash
+//	curl -sSL http://server/setup?components=dserv,dlsh | bash
 func (a *Agent) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -2506,6 +2573,7 @@ func (a *Agent) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		TimeRole:         res.TimeRole,
 		MirrorRig:        res.MirrorRig,
 		SyncScripts:      res.Scripts,
+		AllowReboot:      res.AllowReboot,
 		With:             strings.Join(res.With, " "),
 
 		ExplicitComponents: res.Explicit,
@@ -2525,16 +2593,17 @@ func (a *Agent) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 // reports it as JSON, so the landing page's configurator shows exactly what
 // the served script will do rather than a second opinion of it.
 type bootstrapResolution struct {
-	Workgroup  string
-	Profile    string // "custom" for an explicit ?components= list
-	StimMode   string
-	TimeRole   string
-	MirrorRig  string
-	Scripts    bool        // the profile syncs the workgroup's scripts by default
-	Explicit   string      // raw ?components=, empty when provisioning by profile
-	Components []Component // the roster the box gets, add-ons riding along included
-	With       []string    // optional add-ons this run installs
-	Retire     []string    // units of components the profile excludes
+	Workgroup   string
+	Profile     string // "custom" for an explicit ?components= list
+	StimMode    string
+	TimeRole    string
+	MirrorRig   string
+	Scripts     bool        // the profile syncs the workgroup's scripts by default
+	AllowReboot bool        // panel reboot on by default (a unit's own choice wins)
+	Explicit    string      // raw ?components=, empty when provisioning by profile
+	Components  []Component // the roster the box gets, add-ons riding along included
+	With        []string    // optional add-ons this run installs
+	Retire      []string    // units of components the profile excludes
 }
 
 // workgroupRe: ?workgroup= lands in the script inside double quotes and is
@@ -2641,16 +2710,17 @@ func (a *Agent) resolveBootstrap(q url.Values) (*bootstrapResolution, error) {
 	}
 
 	return &bootstrapResolution{
-		Workgroup:  workgroup,
-		Profile:    profileName,
-		StimMode:   a.profileStimMode(profileName),
-		TimeRole:   timeRole,
-		MirrorRig:  mirrorRig,
-		Scripts:    explicitComponents == "" && a.profileScripts(profileName),
-		Explicit:   explicitComponents,
-		Components: components,
-		With:       with,
-		Retire:     retire,
+		Workgroup:   workgroup,
+		Profile:     profileName,
+		StimMode:    a.profileStimMode(profileName),
+		TimeRole:    timeRole,
+		MirrorRig:   mirrorRig,
+		Scripts:     explicitComponents == "" && a.profileScripts(profileName),
+		AllowReboot: explicitComponents == "" && a.profileAllowReboot(profileName),
+		Explicit:    explicitComponents,
+		Components:  components,
+		With:        with,
+		Retire:      retire,
 	}, nil
 }
 
@@ -2681,15 +2751,16 @@ type setupPlanComponent struct {
 
 // setupPlan is GET /setup/plan: what /setup with the same query would do.
 type setupPlan struct {
-	Profile   string               `json:"profile"`
-	StimMode  string               `json:"stimMode"`
-	Workgroup string               `json:"workgroup,omitempty"`
-	Mirror    string               `json:"mirror,omitempty"`
-	TimeRole  string               `json:"timeRole,omitempty"`
-	Scripts   bool                 `json:"scripts"` // syncs the workgroup's scripts unless --skip-scripts
-	Install   []setupPlanComponent `json:"install"` // installed and kept current
-	Addons    []setupPlanComponent `json:"addons"`  // optional add-ons this box can have
-	Retire    []string             `json:"retire"`  // units turned off if present
+	Profile     string               `json:"profile"`
+	StimMode    string               `json:"stimMode"`
+	Workgroup   string               `json:"workgroup,omitempty"`
+	Mirror      string               `json:"mirror,omitempty"`
+	TimeRole    string               `json:"timeRole,omitempty"`
+	Scripts     bool                 `json:"scripts"`     // syncs the workgroup's scripts unless --skip-scripts
+	AllowReboot bool                 `json:"allowReboot"` // panel reboot on unless the unit says off
+	Install     []setupPlanComponent `json:"install"`     // installed and kept current
+	Addons      []setupPlanComponent `json:"addons"`      // optional add-ons this box can have
+	Retire      []string             `json:"retire"`      // units turned off if present
 }
 
 // GET /setup/plan - resolve a /setup query without rendering the script.
@@ -2709,15 +2780,16 @@ func (a *Agent) handleSetupPlan(w http.ResponseWriter, r *http.Request) {
 		with[id] = true
 	}
 	plan := setupPlan{
-		Profile:   res.Profile,
-		StimMode:  res.StimMode,
-		Workgroup: res.Workgroup,
-		Mirror:    res.MirrorRig,
-		TimeRole:  res.TimeRole,
-		Scripts:   res.Scripts,
-		Install:   []setupPlanComponent{},
-		Addons:    []setupPlanComponent{},
-		Retire:    res.Retire,
+		Profile:     res.Profile,
+		StimMode:    res.StimMode,
+		Workgroup:   res.Workgroup,
+		Mirror:      res.MirrorRig,
+		TimeRole:    res.TimeRole,
+		Scripts:     res.Scripts,
+		AllowReboot: res.AllowReboot,
+		Install:     []setupPlanComponent{},
+		Addons:      []setupPlanComponent{},
+		Retire:      res.Retire,
 	}
 	if plan.Retire == nil {
 		plan.Retire = []string{}
