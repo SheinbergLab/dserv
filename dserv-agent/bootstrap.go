@@ -457,6 +457,9 @@ SYNC_SCRIPTS=$PROFILE_SCRIPTS
 SKIP_SCRIPTS=false
 SCRIPTS_ONLY=false
 REINSTALL=false
+# Opt-in only: the agent's reboot button reboots whatever the box is doing,
+# experiment included. Without the flag a run leaves the unit's choice alone.
+ALLOW_REBOOT=false
 ESS_USER_ARG=""
 
 while [[ $# -gt 0 ]]; do
@@ -484,6 +487,7 @@ while [[ $# -gt 0 ]]; do
             fi
             shift ;;
         --reinstall)   REINSTALL=true; shift ;;
+        --allow-reboot) ALLOW_REBOOT=true; shift ;;
         --help|-h)
             echo "dserv bootstrap - provision a data acquisition box"
             echo ""
@@ -530,6 +534,9 @@ while [[ $# -gt 0 ]]; do
             echo "                       (companion); elsewhere the default, inert"
             echo "  --reinstall          Reinstall components even when already at the"
             echo "                       target version (repairs a broken install)"
+            echo "  --allow-reboot       Let the agent's panel reboot this box (adds"
+            echo "                       --allow-reboot to its unit). Off unless asked;"
+            echo "                       later runs without it keep the box's choice"
             echo "  --help               Show this help"
             echo ""
             echo "Profiles (set via URL, e.g. /setup?profile=server):"
@@ -879,17 +886,31 @@ agent_flag_value() {
 # Set one ExecStart flag to the declared value: replace in place if present,
 # append after the binary if not, and say so either way. Silent when it already
 # matches -- the common case, and not worth a line of output.
+#
+# Appending goes right after the binary, which is the first word: a greedy
+# ExecStart=.*dserv-agent ran on to the LAST "dserv-agent" in the line, and a
+# one-line unit names /etc/dserv-agent/components.json -- the flag landed
+# inside that path.
+add_agent_arg() {
+    sed_inplace "s|^(ExecStart=[^[:space:]]*dserv-agent)|\1 $2|" "$1"
+}
+
 set_agent_flag() {
     local f="$1" flag="$2" want="$3" have
     have=$(agent_flag_value "$flag" "$f")
     [[ "$have" == "$want" ]] && return 0
     if [[ -z "$have" ]]; then
-        sed_inplace "s|ExecStart=.*dserv-agent|& ${flag} ${want}|" "$f"
+        add_agent_arg "$f" "${flag} ${want}"
         ok "  ${flag} ${want} (added)"
     else
         sed_inplace "s|([[:space:]]${flag}[[:space:]]+)[^[:space:]]+|\1${want}|" "$f"
         ok "  ${flag}: ${have} -> ${want}"
     fi
+}
+
+# A value-less switch (--allow-reboot) in the unit, uncommented.
+agent_has_switch() {
+    grep -qE "^[^#]*[[:space:]]$1([[:space:]=]|$)" "$2"
 }
 
 check_not_registry() {
@@ -955,6 +976,7 @@ check_root() {
             # an opt-out must ride along or the root run would sync anyway.
             $SKIP_SCRIPTS         && fwd+=(--skip-scripts)
             $REINSTALL            && fwd+=(--reinstall)
+            $ALLOW_REBOOT         && fwd+=(--allow-reboot)
 
             # Re-fetch into a variable and CHECK IT, rather than substituting
             # the download straight into bash -c.
@@ -1415,6 +1437,9 @@ step_configure_agent() {
     local wg_arg=""
     [[ -n "$WORKGROUP" ]] && wg_arg=" \\
     --workgroup ${WORKGROUP}"
+    local rb_arg=""
+    $ALLOW_REBOOT && rb_arg=" \\
+    --allow-reboot"
 
     if [[ ! -f "$svc_file" ]]; then
         # No service file (standalone install) — create one
@@ -1429,7 +1454,7 @@ Type=simple
 ExecStart=/usr/local/bin/dserv-agent \\
     --registry ${REGISTRY_URL}${wg_arg} \\
     --service ${svc_primary} \\
-    --components /etc/dserv-agent/components.json \\
+    --components /etc/dserv-agent/components.json${rb_arg} \\
     --listen 0.0.0.0:80
 Restart=always
 RestartSec=5
@@ -1443,7 +1468,8 @@ EOF
         # Unit already exists (deb-shipped, hand-rolled, or a previous run).
         # Converge its four managed flags on what this run declares, leaving
         # every other flag alone -- --no-tls, --allow-reboot and --listen are
-        # site decisions this script has no business overwriting.
+        # site decisions this script has no business overwriting (the one
+        # exception: --allow-reboot is ADDED when this run asks for it).
         #
         # Backed up first: a unit this script mangles is a box that cannot
         # start its own agent, which is the failure with no way back in.
@@ -1455,6 +1481,15 @@ EOF
         [[ -n "$WORKGROUP" ]] && set_agent_flag "$svc_file" --workgroup "${WORKGROUP}"
         set_agent_flag "$svc_file" --service    "${svc_primary}"
         set_agent_flag "$svc_file" --components /etc/dserv-agent/components.json
+        # Added when asked, never removed: a run without --allow-reboot keeps
+        # what the box has (turning it off is a hand edit of the unit).
+        if $ALLOW_REBOOT && ! agent_has_switch --allow-reboot "$svc_file"; then
+            add_agent_arg "$svc_file" --allow-reboot
+            ok "  --allow-reboot (added)"
+        fi
+    fi
+    if ! $DRY_RUN && ! agent_has_switch --allow-reboot "$svc_file"; then
+        info "Panel reboot is off on this box (re-run with --allow-reboot to turn it on)"
     fi
 
     run systemctl daemon-reload

@@ -240,6 +240,8 @@
             <span><span class="t">Dry run</span><span class="d">Show every step; change nothing.</span></span></label>
           <label class="check"><input type="checkbox" id="reinstall">
             <span><span class="t">Reinstall components</span><span class="d">Even those already at the current version: repairs a broken install.</span></span></label>
+          <label class="check"><input type="checkbox" id="reboot">
+            <span><span class="t">Allow reboot from the panel</span><span class="d">The agent&rsquo;s Reboot button works on this box. It reboots whatever is running, experiment included. Later runs keep the choice.</span></span></label>
         </div>
       </div>
 
@@ -400,7 +402,7 @@
   var S = {
     mode: 'setup', profile: 'incage', with: [], mirror: '',
     wg: '', scripts: false, user: '', sp: '', tr: 'keep', tra: '',
-    dry: false, reinstall: false,
+    dry: false, reinstall: false, reboot: false,
     swg: '', suser: '', ssp: '', sdry: false,
     ctr: 'tools', ctra: '',
     tboard: 'teensy40', tdry: false,
@@ -408,7 +410,7 @@
   };
   var KEYS = { mode: 'm', profile: 'p', mirror: 'rig', wg: 'wg', user: 'u', sp: 'sp', tr: 'tr', tra: 'ta',
                swg: 'swg', suser: 'su', ssp: 'ssp', ctr: 'ctr', ctra: 'cta', tboard: 'tb' };
-  var FLAGS = { scripts: 's', dry: 'dry', reinstall: 're', sdry: 'sdry', tdry: 'tdry', wget: 'wget' };
+  var FLAGS = { scripts: 's', dry: 'dry', reinstall: 're', reboot: 'rb', sdry: 'sdry', tdry: 'tdry', wget: 'wget' };
   var TEENSY = { teensy40: 'Teensy 4.0', teensy41: 'Teensy 4.1', frdm_mcxn947: 'FRDM-MCXN947' };  // every /extio/flash board
 
   var DEFAULTS = JSON.parse(JSON.stringify(S));
@@ -511,6 +513,7 @@
     }
     if (S.dry) flags.push([P('--dry-run')]);
     if (S.reinstall) flags.push([P('--reinstall')]);
+    if (S.reboot) flags.push([P('--allow-reboot')]);
     if (flags.length) {
       parts.push(P(' -s --'));
       flags.forEach(function (f) { parts.push(P(' ')); parts.push.apply(parts, f); });
@@ -561,6 +564,9 @@
       none: 'Clears the declared time role.'
     }[S.tr] || 'Declares and applies time role <strong>' + esc(S.tr + ' ' + (S.tra || '\u2026')) + '</strong> (recorded in <code>box.conf</code>).' });
     if (S.reinstall) does.push({ html: 'Reinstalls every component, even at the current version.' });
+    does.push({ html: S.reboot
+      ? 'Lets the agent\u2019s panel <strong>reboot</strong> this box (<code>--allow-reboot</code>).'
+      : 'Leaves panel reboot as the box has it (off on a new box).' });
     does.push({ html: 'Re-runs itself under <code>sudo</code> (asks for a password). Debian/Ubuntu only.' });
     if (S.dry) does.push({ cls: 'dry', html: '<strong>Dry run:</strong> prints each step and changes nothing.' });
     return parts;
@@ -801,7 +807,7 @@
     document.querySelectorAll('input[name=profile]').forEach(function (r) { r.checked = r.value === S.profile; });
     $('mirror').value = S.mirror; $('wg').value = S.wg; $('scripts').checked = S.scripts;
     $('user').value = S.user; $('sp').value = S.sp; $('tr').value = S.tr; $('tra').value = S.tra;
-    $('dry').checked = S.dry; $('reinstall').checked = S.reinstall;
+    $('dry').checked = S.dry; $('reinstall').checked = S.reinstall; $('reboot').checked = S.reboot;
     $('s-wg').value = S.swg; $('s-user').value = S.suser; $('s-sp').value = S.ssp; $('s-dry').checked = S.sdry;
     $('c-tr').value = S.ctr; $('c-tra').value = S.ctra; $('wget').checked = S.wget;
     document.querySelectorAll('input[name=tboard]').forEach(function (r) { r.checked = r.value === S.tboard; });
@@ -842,7 +848,7 @@
 
   var TEXT = { mirror: 'mirror', wg: 'wg', user: 'user', sp: 'sp', tra: 'tra',
                's-wg': 'swg', 's-user': 'suser', 's-sp': 'ssp', 'c-tra': 'ctra' };
-  var BOOL = { scripts: 'scripts', dry: 'dry', reinstall: 'reinstall', 's-dry': 'sdry', 't-dry': 'tdry', wget: 'wget' };
+  var BOOL = { scripts: 'scripts', dry: 'dry', reinstall: 'reinstall', reboot: 'reboot', 's-dry': 'sdry', 't-dry': 'tdry', wget: 'wget' };
 
   $('cfg').addEventListener('input', onChange);
   $('cfg').addEventListener('change', onChange);
