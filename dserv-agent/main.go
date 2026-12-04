@@ -358,9 +358,10 @@ type Agent struct {
 	// a second click must not start another one. osBusy is a check running
 	// here (an upgrade's lock is its unit); osWatching, the one goroutine
 	// following an upgrade's unit (see osupdate.go).
-	osMu       sync.Mutex
-	osBusy     bool
-	osWatching bool
+	osMu        sync.Mutex
+	osBusy      bool
+	osWatching  bool
+	osBasisSeen time.Time // the newest aptStamp a check was made at (osRefreshLoop)
 
 	// rebootNeeded's cached answer.
 	rebootMu  sync.Mutex
@@ -690,6 +691,7 @@ Environment:
 	agent.loadComponents()
 	log.Printf("  Loaded %d components", len(agent.components))
 	agent.resumeOSUpgrade()
+	go agent.osRefreshLoop()
 
 	if len(cfg.RegistryURLs) > 0 && cfg.Workgroup != "" {
 		log.Printf("  Mesh workgroup: %s", cfg.Workgroup)

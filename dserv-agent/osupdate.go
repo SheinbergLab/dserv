@@ -94,8 +94,11 @@ type OSPackage struct {
 
 // OSCheck is the result of a check, as kept in osCheckPath.
 type OSCheck struct {
-	Checked  time.Time   `json:"checked"`
+	Checked  time.Time   `json:"checked"` // how fresh the package lists are
 	Packages []OSPackage `json:"packages"`
+	// Basis is aptStamp() when the check was made: lists or installed
+	// packages newer than this make it out of date (refreshOSCheck).
+	Basis time.Time `json:"basis,omitempty"`
 	Remove   []string    `json:"remove,omitempty"` // never expected from upgrade; refused if seen
 	Held     []string    `json:"held,omitempty"`   // kept back by apt
 	// Warnings are apt-get update's W:/E: lines: a mirror that could not be
@@ -299,12 +302,14 @@ func (a *Agent) runOSCheck() {
 		a.broadcast(WSResponse{Type: "os_check_result", Error: msg})
 		return
 	}
-	chk, err := simulateUpgrade()
+	chk, err := simulate()
 	if err != nil {
 		a.broadcast(WSResponse{Type: "os_check_result", Error: err.Error()})
 		return
 	}
 	chk.Warnings = aptWarnings(string(out))
+	_, chk.Basis = aptStamp()
+	a.noteBasis(chk.Basis)
 	if err := writeOSCheck(chk); err != nil {
 		log.Printf("os check: could not save %s: %v", osCheckPath, err)
 	}
@@ -491,11 +496,13 @@ func (a *Agent) watchOSUpgrade(fromStart bool) {
 	}
 
 	st := transientUnitState(osUpgradeUnit) // nil: succeeded and collected
-	if chk, err := simulateUpgrade(); err == nil {
+	if chk, err := simulate(); err == nil {
 		// Same lists, so the check keeps its date and warnings.
 		if old := readOSCheck(); old != nil {
 			chk.Checked, chk.Warnings = old.Checked, old.Warnings
 		}
+		_, chk.Basis = aptStamp()
+		a.noteBasis(chk.Basis)
 		writeOSCheck(chk)
 	}
 	a.invalidateReboot()
@@ -533,6 +540,118 @@ func (a *Agent) osUpdateStatus() *OSUpdateState {
 		}
 	}
 	return st
+}
+
+// simulate is simulateUpgrade, a var so the tests can stand in for apt.
+var simulate = simulateUpgrade
+
+// What the pending list depends on: apt's package lists (replaced by any
+// apt-get update, whoever runs it) and the installed packages. Vars for the
+// tests.
+var (
+	aptListsDir    = "/var/lib/apt/lists"
+	dpkgStatusPath = "/var/lib/dpkg/status"
+)
+
+// aptStamp returns when the lists last changed, and the later of that and
+// when the installed packages last changed. A directory's mtime moves when
+// apt renames a fetched list into it, and stays put when an update found
+// nothing new -- which is exactly when the pending list cannot have changed.
+func aptStamp() (lists, basis time.Time) {
+	if st, err := os.Stat(aptListsDir); err == nil {
+		lists = st.ModTime()
+	}
+	basis = lists
+	if st, err := os.Stat(dpkgStatusPath); err == nil && st.ModTime().After(basis) {
+		basis = st.ModTime()
+	}
+	return lists, basis
+}
+
+func (a *Agent) noteBasis(b time.Time) {
+	a.osMu.Lock()
+	if b.After(a.osBasisSeen) {
+		a.osBasisSeen = b
+	}
+	a.osMu.Unlock()
+}
+
+// osRefreshInterval: how often the agent looks at aptStamp. Two stats; the
+// simulation itself (a second or two of one core, no network) runs only
+// when something changed.
+const osRefreshInterval = 5 * time.Minute
+
+// osRefreshLoop keeps the check current without anyone clicking: an
+// apt-get update by hand, the agent's own component installs (which update
+// the lists), an apt install over ssh -- each leaves the pending list
+// stale, and each moves aptStamp. It never runs apt-get update itself:
+// Raspberry Pi OS ships no APT::Periodic settings, so apt-daily does
+// nothing there, and fetching lists on a rig is a decision for a person
+// (Check now), not a timer.
+func (a *Agent) osRefreshLoop() {
+	if _, err := exec.LookPath("apt-get"); err != nil {
+		return
+	}
+	time.Sleep(30 * time.Second) // out of the boot rush
+	for {
+		a.refreshOSCheck()
+		time.Sleep(osRefreshInterval)
+	}
+}
+
+// refreshOSCheck re-simulates when the lists or the installed packages are
+// newer than the last check, and reports whether it did. A box never
+// checked gets its first check here, from whatever lists it has -- dated by
+// those lists, so an old one says so.
+func (a *Agent) refreshOSCheck() bool {
+	lists, basis := aptStamp()
+	if basis.IsZero() {
+		return false
+	}
+	old := readOSCheck()
+	if old != nil && !basis.After(old.Basis) {
+		return false
+	}
+	// Tried at this basis already: a cache that cannot be written must not
+	// mean a simulation every five minutes.
+	a.osMu.Lock()
+	seen := a.osBasisSeen
+	a.osMu.Unlock()
+	if !basis.After(seen) {
+		return false
+	}
+	if !a.beginOS() {
+		return false
+	}
+	defer a.endOS()
+	if unitActive(osUpgradeUnit) {
+		return false // its end re-simulates
+	}
+	chk, err := simulate()
+	a.noteBasis(basis)
+	if err != nil {
+		log.Printf("os check refresh: %v", err)
+		return false
+	}
+	chk.Basis = basis
+	chk.Checked = lists
+	if old != nil {
+		if old.Checked.After(chk.Checked) {
+			chk.Checked = old.Checked
+		}
+		// Same lists as that check: its warnings still describe them.
+		// Newer lists came from an update this agent did not see.
+		if !lists.After(old.Checked) {
+			chk.Warnings = old.Warnings
+		}
+	}
+	if err := writeOSCheck(chk); err != nil {
+		log.Printf("os check refresh: could not save %s: %v", osCheckPath, err)
+	}
+	a.invalidateReboot()
+	a.broadcast(WSResponse{Type: "os_check_result", Success: true, Data: chk})
+	a.reportOSChange()
+	return true
 }
 
 // OSSummary is the OS section of the agent's report to the registry: what

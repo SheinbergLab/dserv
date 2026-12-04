@@ -242,14 +242,16 @@ func shortAge(d time.Duration) string {
 	}
 }
 
-// osCheckStaleAfter: a check older than this is shown amber. The count is
-// only as fresh as the last check, and checks are clicked, not scheduled.
+// osCheckStaleAfter: a check older than this is shown amber. The agent
+// redoes the count whenever apt's lists or the installed packages change,
+// but it never fetches lists itself (see osRefreshLoop), so the count is
+// only as fresh as the box's last apt-get update.
 const osCheckStaleAfter = 7 * 24 * time.Hour
 
 // osCellHTML says what the panel's OS packages section says, in a cell:
 // an upgrade running or failed, then the pending count (and the kinds a rig
 // cares about among them) or "up to date", then "reboot needed". How old
-// the check is rides along, since nothing refreshes it but a click.
+// the package lists are rides along, since nothing here fetches new ones.
 func osCellHTML(r *BoxReport, now time.Time) string {
 	o := r.OS
 	if o == nil {

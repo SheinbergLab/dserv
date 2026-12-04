@@ -237,3 +237,110 @@ func TestOSUpgradeArgv(t *testing.T) {
 		t.Error("stdbuf used when absent")
 	}
 }
+
+// refreshOSCheck: re-simulate only when apt's lists or the installed
+// packages moved, date the check by the lists, and never loop on a cache
+// it cannot write.
+func TestRefreshOSCheck(t *testing.T) {
+	dir := t.TempDir()
+	saved := []*string{&osCheckPath, &aptListsDir, &dpkgStatusPath}
+	old := []string{osCheckPath, aptListsDir, dpkgStatusPath}
+	oldSim := simulate
+	defer func() {
+		for i, p := range saved {
+			*p = old[i]
+		}
+		simulate = oldSim
+	}()
+	osCheckPath = filepath.Join(dir, "state", "os-check.json")
+	aptListsDir = filepath.Join(dir, "lists")
+	dpkgStatusPath = filepath.Join(dir, "status")
+	os.Mkdir(aptListsDir, 0o755)
+	os.WriteFile(dpkgStatusPath, nil, 0o644)
+
+	t0 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	os.Chtimes(aptListsDir, t0, t0)
+	os.Chtimes(dpkgStatusPath, t0, t0)
+
+	runs := 0
+	pending := 4
+	simulate = func() (*OSCheck, error) {
+		runs++
+		pkgs, _, _ := parseAptSim(aptSimSample)
+		return &OSCheck{Checked: time.Now(), Packages: pkgs[:pending]}, nil
+	}
+	a := &Agent{}
+
+	// Never checked: a first check from the lists on disk, dated by them.
+	if !a.refreshOSCheck() || runs != 1 {
+		t.Fatalf("first refresh: runs=%d", runs)
+	}
+	c := readOSCheck()
+	if c == nil || !c.Checked.Equal(t0) || !c.Basis.Equal(t0) || len(c.Packages) != 4 {
+		t.Fatalf("first check = %+v", c)
+	}
+
+	// Nothing moved: no simulation.
+	if a.refreshOSCheck() || runs != 1 {
+		t.Fatalf("unchanged: runs=%d", runs)
+	}
+
+	// Packages installed by hand (dpkg status moves, lists do not): the
+	// check is redone but keeps its date and warnings.
+	c.Warnings = []string{"W: mirror down"}
+	writeOSCheck(c)
+	t1 := t0.Add(time.Hour)
+	os.Chtimes(dpkgStatusPath, t1, t1)
+	pending = 2
+	if !a.refreshOSCheck() || runs != 2 {
+		t.Fatalf("dpkg moved: runs=%d", runs)
+	}
+	c = readOSCheck()
+	if !c.Checked.Equal(t0) || !c.Basis.Equal(t1) || len(c.Packages) != 2 || len(c.Warnings) != 1 {
+		t.Fatalf("after dpkg change = %+v", c)
+	}
+
+	// Someone ran apt-get update: newer lists date the check, and the old
+	// warnings no longer describe them.
+	t2 := t0.Add(2 * time.Hour)
+	os.Chtimes(aptListsDir, t2, t2)
+	if !a.refreshOSCheck() || runs != 3 {
+		t.Fatalf("lists moved: runs=%d", runs)
+	}
+	c = readOSCheck()
+	if !c.Checked.Equal(t2) || len(c.Warnings) != 0 {
+		t.Fatalf("after lists change = %+v", c)
+	}
+
+	// A check made by hand later than the lists keeps its own date.
+	manual := t2.Add(time.Hour)
+	c.Checked = manual
+	writeOSCheck(c)
+	t3 := t2.Add(2 * time.Hour)
+	os.Chtimes(dpkgStatusPath, t3, t3)
+	a.refreshOSCheck()
+	if c = readOSCheck(); !c.Checked.Equal(manual) {
+		t.Fatalf("manual date lost: %v", c.Checked)
+	}
+
+	// A cache that cannot be written: one try per change, not every pass.
+	osCheckPath = filepath.Join(dpkgStatusPath, "cannot", "os-check.json") // under a file
+	t4 := t3.Add(time.Hour)
+	os.Chtimes(dpkgStatusPath, t4, t4)
+	before := runs
+	a.refreshOSCheck()
+	a.refreshOSCheck()
+	a.refreshOSCheck()
+	if runs != before+1 {
+		t.Fatalf("unwritable cache: %d simulations, want 1", runs-before)
+	}
+
+	// A busy agent (a check running) does not simulate alongside it.
+	osCheckPath = filepath.Join(dir, "state", "os-check.json")
+	t5 := t4.Add(time.Hour)
+	os.Chtimes(dpkgStatusPath, t5, t5)
+	a.osBusy = true
+	if a.refreshOSCheck() {
+		t.Fatal("refreshed while a check was running")
+	}
+}
