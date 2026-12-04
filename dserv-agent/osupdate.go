@@ -310,6 +310,7 @@ func (a *Agent) runOSCheck() {
 	}
 	a.invalidateReboot()
 	a.broadcast(WSResponse{Type: "os_check_result", Success: true, Data: chk})
+	a.reportOSChange()
 }
 
 // offline recognizes apt-get update failing to reach any mirror.
@@ -403,6 +404,7 @@ func (a *Agent) startOSUpgrade() error {
 	}
 	log.Printf("os upgrade handed off to %s.service", osUpgradeUnit)
 	go a.watchOSUpgrade(true)
+	a.reportOSChange()
 	return nil
 }
 
@@ -498,6 +500,7 @@ func (a *Agent) watchOSUpgrade(fromStart bool) {
 	}
 	a.invalidateReboot()
 	reboot := a.rebootNeeded()
+	a.reportOSChange()
 
 	if st != nil && st.Failed {
 		msg := "the upgrade failed"
@@ -530,6 +533,65 @@ func (a *Agent) osUpdateStatus() *OSUpdateState {
 		}
 	}
 	return st
+}
+
+// OSSummary is the OS section of the agent's report to the registry: what
+// the fleet page needs to say "12 pending · kernel" per box. Not the
+// package list -- that stays on the box (the panel's review dialog), and
+// the registry caps a report at 64 KB.
+type OSSummary struct {
+	Pending int       `json:"pending"`
+	Notes   []string  `json:"notes,omitempty"`   // kinds among the pending (kernel, graphics, ...)
+	Checked time.Time `json:"checked,omitempty"` // zero: never checked
+	Stale   bool      `json:"stale,omitempty"`   // apt-get update warned: lists may be old
+	Running string    `json:"running,omitempty"` // "check" | "upgrade"
+	Failed  bool      `json:"failed,omitempty"`
+	Reboot  string    `json:"reboot,omitempty"`
+
+	Kernel        string `json:"kernel,omitempty"`
+	KernelAgeDays *int   `json:"kernelAgeDays,omitempty"`
+}
+
+// osSummary condenses osUpdateStatus for the report; nil where there is
+// no apt.
+func (a *Agent) osSummary(sys SystemInfo) *OSSummary {
+	return summarizeOS(a.osUpdateStatus(), sys)
+}
+
+func summarizeOS(st *OSUpdateState, sys SystemInfo) *OSSummary {
+	if st == nil {
+		return nil
+	}
+	s := &OSSummary{
+		Running: st.Running, Failed: st.Failed, Reboot: st.Reboot,
+		Kernel: sys.Kernel, KernelAgeDays: sys.KernelAgeDays,
+	}
+	if c := st.Check; c != nil {
+		s.Pending, s.Checked, s.Stale = len(c.Packages), c.Checked, len(c.Warnings) > 0
+		for _, p := range c.Packages {
+			if p.Note != "" && !containsString(s.Notes, p.Note) {
+				s.Notes = append(s.Notes, p.Note)
+			}
+		}
+	}
+	return s
+}
+
+func containsString(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// reportOSChange sends the registry a fresh report after a check or an
+// upgrade, so the fleet page moves now rather than at the next minute.
+func (a *Agent) reportOSChange() {
+	if len(a.cfg.RegistryURLs) > 0 && a.cfg.Workgroup != "" {
+		go a.sendBoxReports()
+	}
 }
 
 // rebootNeeded is computeRebootReason, kept for five minutes: status calls

@@ -37,6 +37,7 @@ type BoxReport struct {
 	DservVersion string       `json:"dservVersion,omitempty"`
 	Box          *BoxIdentity `json:"box,omitempty"`
 	Time         *TimeStatus  `json:"time,omitempty"`
+	OS           *OSSummary   `json:"os,omitempty"` // apt boxes: pending updates, reboot needed
 
 	// Stamped by the registry, never by the sender.
 	ReceivedAt time.Time `json:"receivedAt,omitempty"`
@@ -79,6 +80,7 @@ func (a *Agent) buildBoxReport() BoxReport {
 	if d := a.getDservStatus(); d.Version != "" {
 		r.DservVersion = d.Version
 	}
+	r.OS = a.osSummary(a.getSystemInfo())
 	return r
 }
 
@@ -228,6 +230,83 @@ func timeCellHTML(r *BoxReport) string {
 	return obs + fmt.Sprintf(` <span style="color:#fbbf24" title="declared but not running">⇢ declared: %s</span>`, html.EscapeString(declared))
 }
 
+// shortAge is a fleet-table age: 40m, 5h, 12d.
+func shortAge(d time.Duration) string {
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}
+
+// osCheckStaleAfter: a check older than this is shown amber. The count is
+// only as fresh as the last check, and checks are clicked, not scheduled.
+const osCheckStaleAfter = 7 * 24 * time.Hour
+
+// osCellHTML says what the panel's OS packages section says, in a cell:
+// an upgrade running or failed, then the pending count (and the kinds a rig
+// cares about among them) or "up to date", then "reboot needed". How old
+// the check is rides along, since nothing refreshes it but a click.
+func osCellHTML(r *BoxReport, now time.Time) string {
+	o := r.OS
+	if o == nil {
+		return `<span style="color:#71767b">—</span>`
+	}
+	var parts []string
+	switch {
+	case o.Running == "upgrade":
+		parts = append(parts, `<span style="color:#60a5fa">upgrading…</span>`)
+	case o.Running == "check":
+		parts = append(parts, `<span style="color:#71767b">checking…</span>`)
+	case o.Failed:
+		parts = append(parts, `<span style="color:#f87171">upgrade failed</span>`)
+	}
+	if o.Running != "upgrade" {
+		switch {
+		case o.Checked.IsZero():
+			if o.Running == "" {
+				parts = append(parts, `<span style="color:#71767b">not checked</span>`)
+			}
+		default:
+			if o.Pending > 0 {
+				s := fmt.Sprintf(`<span style="color:#fbbf24"><strong>%d</strong> pending</span>`, o.Pending)
+				if len(o.Notes) > 0 {
+					s += fmt.Sprintf(` <span style="color:#8b98a5">(%s)</span>`, html.EscapeString(strings.Join(o.Notes, ", ")))
+				}
+				parts = append(parts, s)
+			} else {
+				parts = append(parts, `<span style="color:#34d399">up to date</span>`)
+			}
+			age := now.Sub(o.Checked)
+			ageColor := "#71767b"
+			if age > osCheckStaleAfter {
+				ageColor = "#fbbf24"
+			}
+			stale := ""
+			if o.Stale {
+				stale = ` <span title="apt-get update reported problems: the lists, and so this check, may be old">†</span>`
+			}
+			parts = append(parts, fmt.Sprintf(`<span style="color:%s" title="checked %s">%s ago%s</span>`,
+				ageColor, html.EscapeString(o.Checked.Format("2006-01-02 15:04")), shortAge(age), stale))
+		}
+	}
+	if o.Reboot != "" {
+		parts = append(parts, fmt.Sprintf(`<span style="color:#fbbf24" title="%s">reboot needed</span>`, html.EscapeString(o.Reboot)))
+	}
+
+	title := ""
+	if o.Kernel != "" {
+		title = "kernel " + o.Kernel
+		if o.KernelAgeDays != nil {
+			title += fmt.Sprintf(", built %d days ago", *o.KernelAgeDays)
+		}
+	}
+	return fmt.Sprintf(`<span title="%s">%s</span>`, html.EscapeString(title), strings.Join(parts, " · "))
+}
+
 // fleetTableHTML renders ONE ROW PER MACHINE, joined from the page's two
 // independent reporters: dserv's mesh heartbeat (proof a dserv is alive)
 // and the agent's self-report (what the machine IS -- which exists even
@@ -316,7 +395,9 @@ func fleetTableHTML(nodes []*MeshNode, reports []*BoxReport) (string, int) {
 		identity := `<span style="color:#71767b">—</span>`
 		timeCell := `<span style="color:#71767b">—</span>`
 		agentCell := `<span style="color:#71767b">no agent report</span>`
+		osCell := `<span style="color:#71767b">—</span>`
 		if r != nil {
+			osCell = osCellHTML(r, time.Now())
 			identity = `<span style="color:#71767b">unrecorded</span>`
 			if r.Box != nil && r.Box.Profile != "" {
 				identity = html.EscapeString(r.Box.Profile)
@@ -378,9 +459,10 @@ func fleetTableHTML(nodes []*MeshNode, reports []*BoxReport) (string, int) {
                     <td>%s</td>
                     <td>%s</td>
                     <td style="font-size:12px">%s</td>
+                    <td style="font-size:12px">%s</td>
                     <td style="font-size:12px;color:#8b98a5">%s</td>
                 </tr>`,
-			host, html.EscapeString(ip), identity, timeCell, dservCell, agentCell))
+			host, html.EscapeString(ip), identity, timeCell, dservCell, osCell, agentCell))
 	}
 
 	gmLine := ""
@@ -393,7 +475,7 @@ func fleetTableHTML(nodes []*MeshNode, reports []*BoxReport) (string, int) {
         %s
         <table>
             <thead>
-                <tr><th>Host</th><th>IP</th><th>Identity</th><th>Time</th><th>dserv</th><th>Agent</th></tr>
+                <tr><th>Host</th><th>IP</th><th>Identity</th><th>Time</th><th>dserv</th><th>OS</th><th>Agent</th></tr>
             </thead>
             <tbody>%s</tbody>
         </table>`, gmLine, rows.String())
