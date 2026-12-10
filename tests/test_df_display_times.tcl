@@ -98,7 +98,8 @@ puts "no photodiode:"
 set g [make_obs 0]
 set t [df::add_display_times [trials] $g]
 check "flips still there" [col $t sample_on_flip] {NaN 98.0 49.0}
-check "  lights NaN" [col $t sample_on_light] {NaN NaN NaN}
+check "  no light columns" [lsort [dg_tclListnames $t]] \
+    {choices_on_flip display_ok obsid sample_on_flip}
 check "  display_ok -1: nothing to judge" [col $t display_ok] {-1 -1 -1}
 dg_delete $t
 dg_delete $g

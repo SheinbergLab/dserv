@@ -817,7 +817,9 @@ namespace eval df {
     #              has no flip time
     #   N_light    ms from obs onset: when the light changed under the
     #              photodiode (its 50% point); NaN when it never did, or no
-    #              patch was drawn
+    #              patch was drawn. Only in files with a photodiode (any
+    #              photo/pair or photo/verify record): without one every
+    #              row would be NaN, so the column is left out
     #
     # one float per trial, the event's first occurrence in the obs (NaN where
     # it did not occur), and
@@ -988,7 +990,10 @@ namespace eval df {
                 lappend li $l
             }
             if {"${n}_flip" ni $have} { dl_set $trials:${n}_flip [_float_col $fl] }
-            if {"${n}_light" ni $have} { dl_set $trials:${n}_light [_float_col $li] }
+            # no photodiode in the file: every light would be NaN
+            if {$photo && "${n}_light" ni $have} {
+                dl_set $trials:${n}_light [_float_col $li]
+            }
         }
         if {"display_ok" ni $have} {
             dl_set $trials:display_ok [dl_ilist {*}[lmap r $rows { lindex $r 1 }]]

@@ -120,7 +120,7 @@ when that swap's light came (`docs/photo_processor.md`). In the same step,
 | column | each row |
 |---|---|
 | `N_flip` | ms from obs onset: the flip of the frame that showed it. Meaningful when stim2's host shares dserv's clock (the same host, or PTP); NaN where stim2 has no flip time (glfinish on a Mac) |
-| `N_light` | ms from obs onset: the light's 50% point under the photodiode, late lights included. NaN when the frame never lit or no patch was drawn |
+| `N_light` | ms from obs onset: the light's 50% point under the photodiode, late lights included. NaN when the frame never lit or no patch was drawn. Only in files with a photodiode (any `photo/pair` or `photo/verify` record); left out otherwise, where every row would be NaN |
 | `display_ok` | 1 every linked event in the trial was lit; 0 one was dark, late (lit, its `N_light` filled, at another latency than the session's) or on a swap with no patch change; -1 nothing to judge (no linked event, or no photodiode in the file) |
 
 - One float per trial: the event's first occurrence in the obs (a line
