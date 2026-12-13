@@ -2507,6 +2507,7 @@ namespace eval ess {
         dial_deinit
         roam_deinit
         sling_deinit
+        touch_deinit
         # last: whatever a component or the protocol declared goes with the
         # system (each deinit retracts its own; this catches the rest)
         inputs_clear
@@ -6288,13 +6289,48 @@ namespace eval ess {
 	dservAddExactMatch mtouch/event
 	catch { dpointRemoveScript mtouch/event ::ess::touch_evt_put }
 	dpointAddScript mtouch/event ::ess::touch_evt_put
+	catch { touch_declare touch }
     }
 
+    # Declare the touchscreen to the input registry (lib/ess_inputs-1.0.tm)
+    # as `touch`: a pointer on mtouch/event, short[3] {x y type} in screen
+    # pixels (origin top left, y down; type 0 PRESS, 1 DRAG, 2 RELEASE),
+    # stamped with the kernel's event time. Its config is the screen the
+    # pixels map onto -- ess/screen_w|h and ess/screen_halfx|halfy, the
+    # same datapoints the sling's and dial's mappings read -- so a reader
+    # converts exactly as touch_pixels_to_deg does:
+    #   x_deg = (x - w/2) * 2*halfx/w     y_deg = (h/2 - y) * 2*halfy/h
+    # (w/2 and h/2 are integer halves here.) Sparse: nothing is published
+    # until a finger lands. The TOUCH events stay as they are; this records
+    # the raw stream beside them, drags and all. Called by touch_init and by
+    # anything else that reads mtouch/event (the sling's touch source).
+    proc touch_declare { owner } {
+        if { [catch {
+            input_declare touch pointer -stream mtouch/event \
+                -encoding int -fields {x y type} -width 3 \
+                -frame screen -units px -timestamps host -sparse 1 \
+                -config {ess/screen_w ess/screen_h ess/screen_halfx ess/screen_halfy} \
+                -meta [list origin top_left y down \
+                           type "0 press, 1 drag, 2 release" \
+                           half integer] \
+                -owner $owner
+        } err] } {
+            catch { ess_warning "touch: not declared as an input ($err)" \
+                        "inputs" }
+        }
+    }
+
+    # Safe to run when touch_init never was: input_reset runs it at every
+    # system load, so a system that does not call touch_init no longer logs
+    # TOUCH events with the previous system's geometry.
     proc touch_deinit {} {
         variable touch_windows
-	dservRemoveMatch $touch_windows(dpoint)/status
+        variable touch_active
+	catch { dservRemoveMatch $touch_windows(dpoint)/status }
 	# the script only: another consumer may still want the match
 	catch { dpointRemoveScript mtouch/event ::ess::touch_evt_put }
+        set touch_active 0
+        catch { input_retract_owner touch }
     }
 
     # At BEGINOBS (time T): a finger already on the screen gets a TOUCH

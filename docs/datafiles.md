@@ -155,6 +155,17 @@ drives it (`box_group` + label, `box_di`, `joystick` bit, `gpio` pin, or
 `none`). Both are host-stamped ESS-level streams; a box's own box-stamped
 edges are recorded only by `extio record`. `dir8` and `buttons` columns are
 long.
+**`touch`** — the touchscreen's raw stream, `mtouch/event` (`short[3]`
+`x y type` in screen pixels, origin top left, y down; type 0 press, 1 drag,
+2 release), declared by `touch_init` and the sling's touch source. Config:
+`ess/screen_w|h` and `ess/screen_halfx|halfy`, so a reader converts as
+`touch_pixels_to_deg` does: `x_deg = (x - w/2)·2·halfx/w`,
+`y_deg = (h/2 - y)·2·halfy/h`, with integer halves. The TOUCH events are
+unchanged; this is every press, drag and release beside them.
+**`mouse`** — `mouse/event` (`short[3]`, type 3 is a hover move), declared
+by the dial's and the sling's mouse sources, with `mouse/event/range` as
+config. Touch and mouse are *sparse*: no value at file open is normal and
+not warned about.
 
 `add_recorded_streams` then adds, for each declared input `NAME`:
 

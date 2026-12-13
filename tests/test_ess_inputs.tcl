@@ -198,6 +198,64 @@ unset ::store(slider/settings)
 check "slider: no settings yet -- xy, host" \
     [list [dict get [::ess::input_declared slider] kind] [dict get [::ess::input_declared slider] meta]] {xy {source auto}}
 
+# ---- touch and mouse: touch_declare / touch_deinit (lib/ess-2.0.tm) and
+# mouse_declare (lib/ess_transports-1.0.tm), extracted the same way --------
+proc extract { file name } {
+    set fh [open [file join $::REPO lib $file]]; set src [read $fh]; close $fh
+    set start [string first "\n    proc $name " $src]
+    set end   [string first "\n    \}\n" $src $start]
+    set nl    [string first "\n" $src [expr {$start + 1}]]
+    set head  [string trimright [string range $src [expr {$start + 1}] [expr {$nl - 1}]] " \{"]
+    proc ::ess::$name [lindex $head 2] [string range $src [expr {$nl + 1}] [expr {$end - 1}]]
+}
+extract ess-2.0.tm touch_declare
+extract ess-2.0.tm touch_deinit
+extract ess_transports-1.0.tm mouse_declare
+proc dservRemoveMatch { args } {}
+proc dpointRemoveScript { args } {}
+namespace eval ess { variable touch_windows; set touch_windows(dpoint) proc/touch_windows
+                     variable touch_active 1 }
+
+::ess::inputs_clear
+::ess::touch_declare touch
+set d [::ess::input_declared touch]
+check "touch: pointer on mtouch/event, short x3 in px" \
+    [list [dict get $d kind] [dict get $d stream] [dict get $d encoding] \
+         [dict get $d fields] [dict get $d width] [dict get $d units]] \
+    {pointer mtouch/event int {x y type} 3 px}
+check "touch: the screen it maps onto is its config" [dict get $d config] \
+    {ess/screen_w ess/screen_h ess/screen_halfx ess/screen_halfy}
+check "touch: sparse" [dict get $d sparse] 1
+::ess::touch_declare sling
+check "touch: the sling shares it" [dict get [::ess::input_declared touch] owners] {sling touch}
+
+::ess::mouse_declare dial
+set d [::ess::input_declared mouse]
+check "mouse: pointer on mouse/event with its range as config" \
+    [list [dict get $d kind] [dict get $d stream] [dict get $d config] [dict get $d sparse]] \
+    {pointer mouse/event mouse/event/range 1}
+
+puts "\n-sparse: no value at open is not warned about"
+array unset ::store mtouch/event; array unset ::store mouse/event
+set ::warnings {}
+::ess::input_log_matches /tmp/t.ess
+check "no 'nothing has published' warning for touch or mouse" \
+    [lsearch -all -inline -glob $::warnings "*nothing has published*"] {}
+::ess::input_declare stick2 xy -stream nowhere/yet -owner t
+set ::warnings {}
+::ess::input_log_matches /tmp/t.ess
+check "a non-sparse continuous input still warns" \
+    [llength [lsearch -all -glob $::warnings "*nothing has published nowhere/yet*"]] 1
+::ess::input_retract stick2
+check "touch is recorded obs-limited, unbuffered" [rule mtouch/event] {1 0 1}
+check "its screen config is recorded for the file" [rule ess/screen_halfx] {0 0 1}
+
+::ess::touch_deinit
+check "touch_deinit: touch_active cleared" $::ess::touch_active 0
+check "touch_deinit: drops only touch's claim" [dict get [::ess::input_declared touch] owners] sling
+::ess::touch_deinit
+check "touch_deinit runs again harmlessly" [dict exists [::ess::input_declared] touch] 1
+
 if {$fails} {
     puts "$fails of $n checks FAILED"
     exit 1

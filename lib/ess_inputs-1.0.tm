@@ -95,6 +95,9 @@ namespace eval ess {
     #                     swipe's angle) rather than states (engaged): a
     #                     trial gets only its own records of them, not the
     #                     last one before onset as the state in force
+    #   -sparse 0|1       the stream publishes only when the subject acts
+    #                     (touch, mouse): no value at open is normal, so it
+    #                     is not warned about (default 0)
     #   -meta dict        static description, flat: key -> value (labels,
     #                     a bit map, the sector convention, a map's gain)
     #   -derived_from n   the declared input this one is computed from
@@ -132,7 +135,7 @@ namespace eval ess {
                    encoding [dict get $k encoding] sep " " \
                    frame [dict get $k frame] units "" timestamps host \
                    config {} side {} events {} meta {} derived_from "" \
-                   owner protocol width ""]
+                   owner protocol width "" sparse 0]
         foreach { opt v } $args {
             switch -- $opt {
                 -stream       { dict set d stream $v }
@@ -145,6 +148,7 @@ namespace eval ess {
                 -config       { dict set d config $v }
                 -side         { dict set d side $v }
                 -events       { dict set d events $v }
+                -sparse       { dict set d sparse [expr {$v ? 1 : 0}] }
                 -meta         { dict set d meta $v }
                 -derived_from { dict set d derived_from $v }
                 -owner        { dict set d owner $v }
@@ -301,7 +305,8 @@ namespace eval ess {
                 }
             }
             set status [expr {[dservExists $dp] ? "live" : "no_value"}]
-            if { $status ne "live" && $obs } {
+            set sparse [expr {[dict exists $d sparse] && [dict get $d sparse]}]
+            if { $status ne "live" && $obs && !$sparse } {
                 catch {
                     ess_warning "input $name: nothing has published $dp yet --\
                                  recorded anyway, but this file may have no\

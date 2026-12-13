@@ -801,6 +801,7 @@ namespace eval ess {
             catch { slider_declare sling }
         }
         if { "mouse" in $sling_sources } {
+            catch { mouse_declare sling }
             variable sling_mouse_range_known
             set sling_mouse_range_known 0
             dservAddExactMatch mouse/event/range
@@ -814,6 +815,7 @@ namespace eval ess {
             }
         }
         if { "touch" in $sling_sources } {
+            catch { touch_declare sling }
             sling_touch_range
             dservAddExactMatch mtouch/event
             dpointAddScript    mtouch/event ::ess::sling_touch_sample

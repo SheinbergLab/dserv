@@ -84,6 +84,14 @@ obs_col $g ess/dial/commit string {
     {{{0.5 touch}} {1.25} {1}}
 }
 
+# touch: binary short[3] {x y type}, a press and a drag in obs 0
+obs_col $g mtouch/event short {
+    {{100 200 0  110 205 1} {4 6} {3 3}}
+    {{} {} {}}
+    {{} {} {}}
+}
+session_col $g ess/screen_w string {1464} {-0.4}
+
 # d-pad: discrete ints, between obs and inside
 session_col $g ess/joystick/dir long {-1 3} {500 2500}
 obs_col $g ess/joystick/dir long {
@@ -108,6 +116,10 @@ set key [dict create version 1 inputs [dict create \
             encoding float sep { } units slider timestamps box config {}
             side {} meta {} derived_from {} owners slider continuous 1
             obs_limited 1 status live missing_config {}} \
+    touch  {kind pointer frame screen stream mtouch/event fields {x y type}
+            width 3 encoding int sep { } units px timestamps host
+            config ess/screen_w side {} meta {} derived_from {} owners touch
+            continuous 1 obs_limited 1 status live missing_config {} sparse 1} \
     pad    {kind dir8 frame device stream ess/joystick/dir fields dir
             encoding int sep { } units {} timestamps box config {} side {}
             meta {convention {0-7 cw from up}} derived_from {}
@@ -158,6 +170,12 @@ check "cursor obs2" [r [dl_tcllist $trials:input_cursor_y:0]] [r {4}]
 check "commit: the angle, the source word ignored" \
     [r [dl_tcllist $trials:input_cursor_commit:1]] [r {1.570796}]
 check "commit t" [r [dl_tcllist $trials:input_cursor_commit_t:1]] [r {2.5}]
+check "touch: short x3 records split into fields" \
+    [list [dl_tcllist $trials:input_touch_x:1] [dl_tcllist $trials:input_touch_y:1] \
+         [dl_tcllist $trials:input_touch_type:1]] {{100 110} {200 205} {0 1}}
+check "touch: integer columns" [dl_datatype $trials:input_touch_x:1] long
+check "touch: screen config in the descriptor" \
+    [expr {[string first {"ess/screen_w":1464} [dl_get $trials:input_touch 1]] >= 0}] 1
 check "an event: no carry-over of the last commit before onset" \
     [list [dl_length $trials:input_cursor_commit:2] \
          [r [dl_tcllist $trials:input_cursor_commit:0]]] [list 0 [r {0.5}]]

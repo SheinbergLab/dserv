@@ -280,7 +280,56 @@ function onRange(name, d) {
     scheduleRender();
 }
 
+/* The display the loaded system draws on: stim2's window in its own pixels
+   (ess/screen_w x ess/screen_h, published at every system load). It is
+   the extent a touchscreen MUST have -- touch windows and every
+   pixel->degree mapping assume touch pixels are these pixels -- and the
+   natural one for a mouse (gain 1 is then one count per display pixel).
+   So it pre-fills the adopt form when no saved entry does. */
+const display = { w: 0, h: 0 };
+
+function onDisplay(which, d) {
+    const v = Math.round(Number(nums(d)[0]));
+    if (!(v > 0)) return;
+    display[which] = v;
+    /* fill a field the user has not typed into, without rebuilding the
+       form (that would wipe whatever else is half-typed) */
+    const f = $(which === 'w' ? 'f_screen_w' : 'f_screen_h');
+    if (f && f.value.trim() === '') {
+        f.value = v;
+        const l = document.querySelector(`label[for="${f.id}"]`);
+        if (l) l.textContent = extentLabel(which, true);
+    }
+    if (sel && sel.kind === 'adopted') renderDetail();
+}
+
+const extentLabel = (which, fromDisplay) =>
+    `screen ${which === 'w' ? 'width' : 'height'} (px)` +
+    (fromDisplay ? ' · from the display' : '');
+
+function subscribeDisplay() {
+    for (const [dpt, which] of [['ess/screen_w', 'w'], ['ess/screen_h', 'h']]) {
+        if (subscribed.has(dpt)) continue;
+        subscribed.add(dpt);
+        dp.subscribe(dpt, d => onDisplay(which, d));
+        dp.sendGet(dpt);
+    }
+}
+
+/* A chip saying how an adopted extent sits against the display. */
+function extentChip(d) {
+    if (!(display.w > 0 && display.h > 0 && d.screen_w > 0 && d.screen_h > 0)) return '';
+    const same = Number(d.screen_w) === display.w && Number(d.screen_h) === display.h;
+    if (same) return ' <span class="chip on">matches the display</span>';
+    if (d.class === 'touchscreen') {
+        return ` <span class="chip bad">display is ${display.w} × ${display.h} —` +
+               ` touch windows and degrees assume they match</span>`;
+    }
+    return ` <span class="chip">display is ${display.w} × ${display.h}</span>`;
+}
+
 function subscribeClasses() {
+    subscribeDisplay();
     for (const c of state.classes) {
         const dpt = c.datapoint;
         if (subscribed.has(dpt)) continue;
@@ -423,8 +472,11 @@ function fieldsFor(cls, vals) {
                 value="${v === undefined || v === '' ? '' : esc(v)}"></div>`;
     let f = '';
     if (cls === 'mouse' || cls === 'touchscreen') {
-        f += num('f_screen_w', 'screen width (px)', vals.screen_w);
-        f += num('f_screen_h', 'screen height (px)', vals.screen_h);
+        const blank = v => v === undefined || v === '';
+        const fill = blank(vals.screen_w) && blank(vals.screen_h) &&
+                     display.w > 0 && display.h > 0;
+        f += num('f_screen_w', extentLabel('w', fill), fill ? display.w : vals.screen_w);
+        f += num('f_screen_h', extentLabel('h', fill), fill ? display.h : vals.screen_h);
     }
     if (cls === 'mouse') {
         f += num('f_gain', 'gain (counts → px)', vals.gain !== undefined ? vals.gain : 1, '0.05');
@@ -530,7 +582,7 @@ function detailSignature() {
         if (!d) return 'adopted:missing';
         return ['adopted', d.class, d.path, d.by_id, d.pattern, d.connected,
                 d.grab, d.grab_ok, d.kernel_ts, d.screen_w, d.screen_h,
-                d.gain, d.move_every].join('|');
+                d.gain, d.move_every, display.w, display.h].join('|');
     }
     if (sel.kind === 'available') {
         const p = state.probe.find(x => x.path === sel.key);
@@ -573,7 +625,7 @@ function renderDetail(force) {
                  "— × —" for the latter reads as missing config rather
                  than as not-applicable. */
               if (d.screen_w > 0 && d.screen_h > 0) {
-                  return `<dt>extent</dt><dd>${d.screen_w} × ${d.screen_h}</dd>`;
+                  return `<dt>extent</dt><dd>${d.screen_w} × ${d.screen_h}${extentChip(d)}</dd>`;
               }
               const lr = (live.get(d.datapoint) || {}).range;
               return lr

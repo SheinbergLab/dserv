@@ -1199,6 +1199,7 @@ namespace eval ess {
         }
 
         if { "mouse" in $dial_sources } {
+            catch { mouse_declare dial }
             variable dial_mouse_range_known
             set dial_mouse_range_known 0
             dservAddExactMatch mouse/event/range

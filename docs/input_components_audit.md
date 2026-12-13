@@ -368,7 +368,8 @@ slider and the web inputs.
    *recorded* in the params, not unified — unifying changes how `ring`
    behaves); accessors for what motiondir reads privately; dropping
    `mtouch/touchvals`.
-4. **Joystick and buttons.** *Built 2026-12-13, not yet run on a rig:*
+4. **Joystick and buttons.** *Built 2026-12-13; desk-verified the same
+   day (joystick on motiondir, buttons on colormatch):*
    `joystick_init` declares `joystick` (dir8 on `ess/joystick/dir`, side
    streams `value` and `response` (an event), meta: transport, group or
    analog tuning, nibble convention) for every transport; `button_init`
@@ -385,8 +386,25 @@ slider and the web inputs.
    which `extio record` owns; box-stamping the ESS streams; one
    transport vocabulary; DI-line scripts are still `SetScript`
    (one channel per line).
-5. **Touch and mouse.** Declared pointers with transform + writer; touch
-   joins `input_reset`; one pixel→degree implementation; retire `touch.c`.
+5. **Touch and mouse.** *Built 2026-12-13; desk-verified the same day
+   on colormatch (simulated touches and buttons): the raw touch records
+   matched the TOUCH events one for one, and the reset left motiondir
+   with no touch declared. The mouse is unit-tested only:*
+   `touch_init` (and the sling's touch source) declares `touch`, a pointer
+   on `mtouch/event` (`short[3]`, px) with the screen datapoints the
+   mapping uses (`ess/screen_w|h|halfx|halfy`) as config; the dial's and
+   the sling's mouse sources declare `mouse` on `mouse/event` with
+   `mouse/event/range`. `input_declare -sparse` stops the "nothing has
+   published" warning for streams that publish only when the subject
+   acts. `touch_deinit` now clears `touch_active` and retracts, is safe
+   without a `touch_init`, and runs in `input_reset` -- so a system that
+   does not call `touch_init` no longer logs TOUCH events with the
+   previous system's geometry (every protocol that uses touch calls it).
+   *Deferred:* the writer (panel, stim2 bridge, web, simulate all publish
+   the same datapoint); one pixel→degree implementation (the copies in
+   stim2, `www/js` and the integer halves in `touch_init` are separate
+   repos or behavior); retiring `touch.c`; `mtouch/touchvals` and
+   `touch_reset` (dead, left).
 6. **Roam and sling.** Declare as derived pointers; sling gets
    framework-level recording.
 7. **Consumers.** replaylib emits `inputs` in the clip timing; dg_viewer

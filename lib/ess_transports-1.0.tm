@@ -2870,6 +2870,29 @@ namespace eval ess {
     # Never fails the caller: a declaration that cannot be made is a
     # warning, and a system without it runs as before.
     ########################################################################
+    # Declare the mouse to the input registry (lib/ess_inputs-1.0.tm) as
+    # `mouse`: a pointer on mouse/event, short[3] {x y type} in the input
+    # layer's pixel space (origin top left, y down; type 0 PRESS, 1 DRAG,
+    # 2 RELEASE, 3 MOVE), with mouse/event/range {min_x max_x min_y max_y}
+    # as config. The input module and the stim2 bridge publish the same
+    # contract. Sparse: a still mouse publishes nothing. Called by whatever
+    # reads mouse/event (the dial's and the sling's mouse sources); each
+    # deinit retracts its owner's claim. Never fails the caller.
+    proc mouse_declare { owner } {
+        if { [catch {
+            input_declare mouse pointer -stream mouse/event \
+                -encoding int -fields {x y type} -width 3 \
+                -frame screen -units px -timestamps host -sparse 1 \
+                -config mouse/event/range \
+                -meta [list origin top_left y down \
+                           type "0 press, 1 drag, 2 release, 3 move"] \
+                -owner $owner
+        } err] } {
+            catch { ess_warning "mouse: not declared as an input ($err)" \
+                        "inputs" }
+        }
+    }
+
     proc slider_declare { owner } {
         set src auto
         set chan_y -1
