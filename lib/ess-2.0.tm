@@ -10,6 +10,7 @@ package require ess_dial
 package require ess_roam   ;# free-locomotion response mode (foraging, search)
 package require ess_sling  ;# slingshot response mode (draw + release -> launch vector)
 package require ess_transports ;# input routing: joystick, buttons, stick shaping, slider
+package require ess_inputs ;# input registry: declared inputs, recorded by kind (ess/inputs/recorded)
 package require ess_stim  ;# stim2: command log, bindings, frame log, tlock, evt_display
 package require ess_photo ;# photodiode: light edges, patch, pairing, placement test
 package require settings   ;# rig-declared input routing (see joystick transport)
@@ -2506,6 +2507,9 @@ namespace eval ess {
         dial_deinit
         roam_deinit
         sling_deinit
+        # last: whatever a component or the protocol declared goes with the
+        # system (each deinit retracts its own; this catches the rest)
+        inputs_clear
     }
 
     proc do_update {args} {
@@ -4541,6 +4545,13 @@ namespace eval ess {
             # reconstruction / yoked playback) and the raw ADC counts
             # (for calibration audits). These are fast-updating, so log
             # with obs_limited + 80-byte buffer mirroring eyetracking/raw.
+            #
+            # slider/position and slider/settings are now DECLARED inputs
+            # (::ess::slider_declare, from slider_init and every other
+            # reader of the stick), and input_log_matches below replaces
+            # these two matches by name: position unbuffered, so each
+            # sample keeps its time, settings re-emitted at open. They stay
+            # here only as the fallback should a declaration ever fail.
             dservLoggerAddMatch $filename slider/position 1 80 1
             dservLoggerAddMatch $filename slider/raw      1 80 1
             dservLoggerAddMatch $filename slider/settings
@@ -4637,6 +4648,13 @@ namespace eval ess {
         dservLoggerAddMatch $filename camera/full
         dservLoggerAddMatch $filename camera/full/meta
 
+        # Declared inputs (lib/ess_inputs-1.0.tm): every input a component
+        # or the protocol declared, recorded by its kind's rule, its config
+        # datapoints (calibration, geometry) for the whole file, and the
+        # decode key ess/inputs/recorded. Before the system callback, so a
+        # protocol can still replace one of these matches with its own.
+        set _input_reemit [input_log_matches $filename]
+
         # call the system's specific file_open callback
         #  to add matches
         $current(state_system) file_open $filename
@@ -4652,6 +4670,8 @@ namespace eval ess {
         dservTouch stimdg
         # the geometry, background and obs-leader bind, matched above
         foreach _dp $_reemit { dservTouch $_dp }
+        # the declared inputs' calibration and geometry, then their key
+        foreach _dp $_input_reemit { dservTouch $_dp }
         if {[dservExists stim/bind]} { dservTouch stim/bind }
         if {[dservExists stim/script]} { dservTouch stim/script }
         # which datapoint the Display++ trigger input is (stim_tlock_din_match)

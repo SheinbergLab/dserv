@@ -797,6 +797,8 @@ namespace eval ess {
         if { "stick" in $sling_sources } {
             dservAddExactMatch slider/position
             dpointAddScript    slider/position ::ess::sling_stick_sample
+            # record the stick itself, not only the pull it drives
+            catch { slider_declare sling }
         }
         if { "mouse" in $sling_sources } {
             variable sling_mouse_range_known
@@ -838,6 +840,7 @@ namespace eval ess {
         variable sling_armed
         variable sling_engaged
         catch { dpointRemoveScript slider/position   ::ess::sling_stick_sample }
+        catch { input_retract_owner sling }
         catch { dpointRemoveScript mouse/event       ::ess::sling_mouse_sample }
         catch { dpointRemoveScript mouse/event/range ::ess::sling_mouse_range }
         catch { dpointRemoveScript mtouch/event      ::ess::sling_touch_sample }

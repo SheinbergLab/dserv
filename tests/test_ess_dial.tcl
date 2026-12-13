@@ -296,5 +296,98 @@ check "-start_radius is loud" \
 check "-wedge_inner is gone" \
     [catch { ::ess::dial_init -sources mouse -wedge_inner 2 }] 1
 
+puts "\nthe stick sources declare the stick to the input registry:"
+# stub the registry calls (ess_transports / ess_inputs are not loaded here)
+set ::declared {}
+proc ::ess::slider_declare { owner } { lappend ::declared "declare $owner" }
+proc ::ess::input_retract_owner { owner } { lappend ::declared "retract $owner" }
+proc ::ess::input_declare { name kind args } {
+    lappend ::declared "pointer $name"
+    set ::POINTER [list $name $kind {*}$args]
+}
+proc dservSetData { name ts type val } { set ::DP($name) $val; set ::DPT($name) $ts }
+# a re-init drops the old claim (dial_deinit) before declaring anything, so
+# check the ORDER and the end state, not an exact count of retracts
+proc claims_ok { l } {
+    set first_decl [lsearch -glob $l {declare *}]
+    set first_ptr  [lsearch -glob $l {pointer *}]
+    set last_retr  [lsearch -all $l {retract dial}]
+    if { ![llength $last_retr] } { return 0 }
+    set last_retr [lindex $last_retr end]
+    foreach i [list $first_decl $first_ptr] {
+        if { $i >= 0 && $i < $last_retr } { return 0 }
+    }
+    return 1
+}
+set ::declared {}
+::ess::dial_init -sources rate -astick_scale 10
+check "rate: drops any old claim, then declares" \
+    [list [claims_ok $::declared] [lsearch -inline -glob $::declared {declare *}]] \
+    {1 {declare dial}}
+set ::declared {}
+::ess::dial_init -sources {threshold touch} -threshold_scale 10
+check "a stick source with touch declares the stick" \
+    [list [claims_ok $::declared] [lsearch -inline -glob $::declared {declare *}]] \
+    {1 {declare dial}}
+check "re-init of an active dial deinits first" \
+    [llength [lsearch -all $::declared {retract dial}]] 2
+set ::declared {}
+::ess::dial_init -sources mouse
+check "mouse: no stick claim" \
+    [list [claims_ok $::declared] [lsearch -glob $::declared {declare *}]] {1 -1}
+
+puts "\nthe cursor is declared as a pointer input:"
+check "pointer declared at init" [lindex $::declared end] {pointer dial}
+set P [lrange $::POINTER 2 end]
+check "kind"           [lindex $::POINTER 1] pointer
+check "stream"         [dict get $P -stream] ess/dial/pointer
+check "text, comma"    [list [dict get $P -encoding] [dict get $P -sep]] {text ,}
+check "fields"         [dict get $P -fields] {x y show band}
+check "config"         [dict get $P -config] {ess/dial/geometry ess/dial/params}
+check "commit side"    [dict get $P -side] {commit ess/dial/commit}
+check "mouse: derived from the mouse" [dict get $P -derived_from] mouse
+::ess::dial_init -sources {rate touch} -astick_scale 10
+set P [lrange $::POINTER 2 end]
+check "stick + touch: derived from both" [dict get $P -derived_from] slider,touch
+::ess::dial_init -sources rate -astick_scale 10 -pointer_dpoint my/ptr
+check "-pointer_dpoint is the declared stream" \
+    [dict get [lrange $::POINTER 2 end] -stream] my/ptr
+
+puts "\ness/dial/params reports the effective values:"
+::ess::dial_init -sources rate -astick_scale 12.5 -ring_tolerance 1.5 \
+    -arc_center 90 -arc_halfwidth 60
+set PR $::DP(ess/dial/params)
+check "a flat dict"         [expr {[llength $PR] % 2}] 0
+check "sources"             [dict get $PR sources] rate
+check "astick_scale"        [dict get $PR astick_scale] 12.5
+check "ring_tolerance"      [dict get $PR ring_tolerance] 1.5
+check "arc"                 [list [dict get $PR arc_center] [dict get $PR arc_halfwidth]] {90 60}
+check "every value one token" \
+    [llength [lmap {k v} $PR { if {[llength $v] != 1} { set k } else continue }]] 0
+::ess::dial_init -sources {rate touch} -astick_scale 10 -radius 5 \
+    -ring_tolerance 1
+check "a list value is comma-joined" [dict get $::DP(ess/dial/params) sources] rate,touch
+unset ::DP(ess/dial/params)
+::ess::dial_arm
+check "unchanged params are not republished" [info exists ::DP(ess/dial/params)] 0
+::ess::dial_astick_tune -rate 9.0
+check "a tune republishes" [dict get $::DP(ess/dial/params) astick_rate] 9.0
+
+puts "\neach commit is published to ess/dial/commit:"
+::ess::dial_init -sources touch -radius 5 -ring_tolerance 1
+::ess::dial_arm
+::ess::dial_simulate 1.0
+set a [::ess::dial_response]
+check "commit value: angle and source" $::DP(ess/dial/commit) \
+    "[format %.6f $a] [::ess::dial_source]"
+check "stamped with the dial's report time" $::DPT(ess/dial/commit) [::ess::dial_time]
+
+set ::declared {}
+::ess::dial_deinit
+check "deinit retracts" $::declared {{retract dial}}
+rename ::ess::slider_declare {}
+rename ::ess::input_retract_owner {}
+rename ::ess::input_declare {}
+
 puts ""
 if { $::FAIL } { puts "FAILED" ; exit 1 } else { puts "all checks passed" }

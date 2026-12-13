@@ -626,6 +626,8 @@ namespace eval ess {
         set opts $args                      ;# flat option dict, pass AS a dict
 
         joystick_state_reset
+        # a re-init may change transport: drop the previous one's input claim
+        catch { input_retract_owner joystick }
 
         if { [dict exists $opts box] } {
             # bind to an extio chord group: extio/<dev>/state/group/<label>.
@@ -718,6 +720,8 @@ namespace eval ess {
             # so a second joystick_init still registers once.
             dservAddExactMatch $dp
             dpointAddScript    $dp ::ess::joystick_process_analog
+            # the stick is an input this reads: record it (slider_declare)
+            if { $dp eq "slider/position" } { catch { slider_declare joystick } }
 
             # SEED from the current position. slider/position is a level, not
             # an event: a stick held at init publishes nothing new until it
@@ -765,6 +769,7 @@ namespace eval ess {
 	}
 	set joystick(source) ""
 	set joystick(dp) ""
+	catch { input_retract_owner joystick }
 	variable joystick_req; set joystick_req {}
 	joystick_state_reset
 	dservSet ess/joystick_active 0
@@ -2729,6 +2734,64 @@ namespace eval ess {
         do_update
     }
 
+    ########################################################################
+    # slider_declare owner
+    #
+    # Declare the calibrated stick/pot/trackpad (slider/position) to the
+    # input registry (lib/ess_inputs-1.0.tm), so a data file records it --
+    # unbuffered, each sample with its own time -- with its calibration
+    # (slider/full_scale, slider/settings) and its engagement and swipe
+    # streams. EVERY component that reads slider/position calls this with
+    # its own name: slider_init, the dial's stick sources, the analog
+    # joystick, roam's rate source and sling's stick. So the stick is in the
+    # file whichever of them a protocol uses, not only when it happened to
+    # call slider_init; each deinit retracts its own claim
+    # (input_retract_owner) and the input goes when the last reader does.
+    #
+    #   kind        xy; axis (the first of the pair) for an ain pot with
+    #               chan_y -1, the one 1-D source
+    #   timestamps  box for the extio stick, which publishes each sample
+    #               with the box's stamp; host otherwise (and for auto,
+    #               where the writer is whichever source moved last)
+    #
+    # Never fails the caller: a declaration that cannot be made is a
+    # warning, and a system without it runs as before.
+    ########################################################################
+    proc slider_declare { owner } {
+        set src auto
+        set chan_y -1
+        if { [dservExists slider/settings] } {
+            catch {
+                set st [dservGet slider/settings]
+                if { [dict exists $st source] } { set src [dict get $st source] }
+                if { [dict exists $st chan_y] } { set chan_y [dict get $st chan_y] }
+            }
+        }
+        if { $src eq "ain" && $chan_y < 0 } {
+            set kind axis; set shape {-fields v -width 2}
+        } else {
+            set kind xy;   set shape {-fields {x y}}
+        }
+        set ts [expr {$src eq "extio" ? "box" : "host"}]
+        if { [catch {
+            input_declare slider $kind -stream slider/position {*}$shape \
+                -encoding float -frame device -units slider -timestamps $ts \
+                -config {slider/full_scale slider/settings} \
+                -side {active slider/active
+                       swipe_engaged slider/swipe/engaged
+                       swipe_angle slider/swipe/angle
+                       swipe_mag slider/swipe/mag} \
+                -events {swipe_angle swipe_mag} \
+                -meta [list source $src] \
+                -owner $owner
+        } err] } {
+            catch { ess_warning "slider: not declared as an input ($err) --\
+                                 its samples may be missing from data files" \
+                        "inputs" }
+        }
+        return
+    }
+
     # ::ess::slider_init -mode <absolute|continuous|swipe>
     #                    ?-release <hold|stop|recenter>?
     #                    ?-threshold <magnitude>?
@@ -2787,9 +2850,11 @@ namespace eval ess {
         variable slider_mode
         set slider_mode $mode
 
-        # set flag so data files automatically log slider data
+        # set flag so data files automatically log slider data (slider/raw;
+        # the position itself is recorded as a declared input, below)
         variable slider_active
         set slider_active 1
+        catch { slider_declare slider }
 
         # start from a known position rather than leaving whatever stale
         # values were left over from a previous protocol
@@ -2841,6 +2906,7 @@ namespace eval ess {
                     ::ess::slider_swipe_engaged_process }
         set slider_active 0
         dservSet ess/slider_active 0
+        catch { input_retract_owner slider }
     }
 
     proc slider_x {} {

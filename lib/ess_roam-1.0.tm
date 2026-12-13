@@ -867,9 +867,12 @@ namespace eval ess {
             dservAddExactMatch ess/joystick/dir
             dpointAddScript    ess/joystick/dir ::ess::roam_dir
         }
+        catch { input_retract_owner roam }
         if { "rate" in $roam_sources } {
             dservAddExactMatch slider/position
             dpointAddScript    slider/position ::ess::roam_sample
+            # record the stick itself, not only the pose it drives
+            catch { slider_declare roam }
         }
 
         set roam_active 1
@@ -894,6 +897,7 @@ namespace eval ess {
         variable roam_moving
         catch { dpointRemoveScript ess/joystick/dir ::ess::roam_dir }
         catch { dpointRemoveScript slider/position  ::ess::roam_sample }
+        catch { input_retract_owner roam }
         roam_stop_timer
         set roam_moving 0
         set roam_active 0

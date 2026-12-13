@@ -107,6 +107,67 @@ wide_datafiles` on (the default), whole ms with it off. The decoder,
 two cannot disagree. `tests/test_df_recorded_streams.tcl` builds a
 synthetic obs DG and covers each case.
 
+### Declared inputs: `input_NAME*`
+
+A component that reads a subject's input device declares it with
+`::ess::input_declare` (`lib/ess_inputs-1.0.tm`): its kind (`xy`, `axis`,
+`pointer`, `dir8`, `buttons`), the datapoint carrying its samples, how a
+record decodes, its frame (device or screen degrees), and the datapoints
+holding its calibration and geometry. `::ess::file_open` records each one
+by its kind's rule and writes the declarations as the decode key
+`ess/inputs/recorded`:
+
+- **continuous** inputs (`xy`, `axis`, `pointer`): obs-limited, unbuffered,
+  every record, so each sample keeps its own time;
+- **discrete** inputs (`dir8`, `buttons`) and side streams: the whole file,
+  unbuffered, so the state at onset and an edge just after ENDOBS are kept;
+- **config** datapoints: the whole file, re-emitted at open, so the file
+  starts with the calibration in force and records every change.
+
+An input nothing has published yet is recorded anyway (status `no_value`
+in the key); the open is never refused for it.
+
+Declared so far: **`slider`** — the calibrated stick, pot or trackpad
+(`slider/position`), declared by every component that reads it
+(`slider_init`, the dial's stick sources, the analog joystick, roam's
+`rate`, sling's `stick`), with `slider/full_scale` and `slider/settings`
+as config and `slider/active`, `slider/swipe/*` as side streams
+(`input_slider_active_t`, ...). A slider file from before this has
+`slider/position` buffered ten samples to a record under one time.
+**`dial`** — the dial's cursor (`ess/dial/pointer`, fields `x y show band`,
+degrees about the screen center), declared by `dial_init` with
+`derived_from` naming the device(s) its sources read (`slider`, `touch`,
+`mouse`, `joystick`). Config: `ess/dial/geometry` ("center,halfwidth,radius")
+and `ess/dial/params` (a flat dict of every effective dial option, scales
+included). Side stream `commit` (`ess/dial/commit`, "angle_rad source" at
+the dial's report time); its columns hold the angle — the source is in the
+obs DG's `<ds>ess/dial/commit`.
+
+`add_recorded_streams` then adds, for each declared input `NAME`:
+
+| column | each row |
+|---|---|
+| `input_NAME` | a JSON object: `kind`, `frame`, `fields`, `stream`, `units`, `timestamps`, `owners`, `derived_from`, `status`, `meta`, `side` (role → column base), `events` (the side roles that are events) and `config`: each config datapoint's value in force at the obs onset |
+| `input_NAME_t` | ms from obs onset, one per sample |
+| `input_NAME_<field>` | one column per declared field (`x`, `y`, `dir`, ...): float, or long for int-encoded `dir8`/`buttons` |
+| `input_NAME_<role>_t`, `input_NAME_<role>` | each side stream (`engaged`, `commit`, ...) that has records in the file, float |
+
+- A discrete input's and a side stream's rows start with the state at
+  onset, the last record before the obs, at its own negative time, and run
+  to the next obs's onset. A side role declared as an *event*
+  (`input_declare -events`: the dial's `commit`, the slider's
+  `swipe_angle` and `swipe_mag`) has no state at onset: its rows hold only
+  the trial's own records.
+- Text records are split on the declared separator; a record whose fields
+  are not numeric is skipped. A binary record holding several samples (a
+  buffered match) gives each sample the record's time.
+- An extractor's `input_NAME_t` or `input_NAME` column wins, as above.
+
+`docs/input_components_audit.md` is the background: what each component
+records and why the registry exists. `tests/test_df_inputs.tcl` covers the
+cases on a synthetic obs DG; `tests/test_ess_inputs.tcl` covers the
+declarations and the logger rules.
+
 ### Display times: `<event>_flip`, `<event>_light`, `display_ok`
 
 An event a system puts in an action after a `!` command (`my sample_on`,

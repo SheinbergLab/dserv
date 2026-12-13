@@ -559,6 +559,25 @@ namespace eval df {
     #   photo_din_t        the light line's edges (1 light), the same way
     #   photo_din
     #
+    # and, from ess/inputs/recorded (the input registry, lib/ess_inputs-1.0.tm),
+    # for each declared input NAME:
+    #
+    #   input_NAME         a JSON object per row: how to read and draw it --
+    #                      kind, frame, fields, units, timestamps, owners,
+    #                      derived_from, status, meta, side (role -> column
+    #                      base), and config: each config datapoint's value
+    #                      in force at the trial's obs onset
+    #   input_NAME_t       ms from obs onset, one per sample (float)
+    #   input_NAME_<field> one column per declared field (float; long for
+    #                      int-encoded dir8/buttons)
+    #   input_NAME_<role>_t, input_NAME_<role>
+    #                      each side stream (engaged, commit, ...), float
+    #
+    # For a discrete input (dir8, buttons) and each side stream, the state
+    # at onset leads each row: the last record before the obs, at its own
+    # (negative) time. Text records are split on the declared separator;
+    # a record whose fields are not numeric is skipped, time and all.
+    #
     # <group> gains a <box>_ prefix only when two boxes' groups share a
     # name. A column the extractor already wrote is left alone: a system
     # that knows a stream better than this step does wins. A stream the key
@@ -767,7 +786,293 @@ namespace eval df {
                 lappend added $dp
             }
         }
+
+        # ---- declared inputs: ess/inputs/recorded ----
+        set ik [session_key $g ess/inputs/recorded]
+        if {$ik ne "" && [dict exists $ik inputs]} {
+            dict for {name d} [dict get $ik inputs] {
+                _add_input $trials $g $obsid $name $d $have
+            }
+        }
         return $trials
+    }
+
+    # ---- declared inputs ----------------------------------------------------
+
+    # Every record of dp in the file, in time order: a list of
+    # {t_ms values} with t on the obs_start_ms axis (ms from the file's
+    # first record) and values the record's values (one string for a text
+    # record). From the between-obs <session> columns and every obs.
+    proc _input_timeline {g dp} {
+        set recs {}
+        if {[dl_exists $g:<session>$dp] && [dl_exists $g:<sessiont>$dp]} {
+            set vals {}; set ts {}; set ns {}
+            catch {
+                set vals [dl_tcllist $g:<session>$dp:0]
+                set ts   [dl_tcllist $g:<sessiont>$dp:0]
+                set ns   [dl_tcllist $g:<sessionn>$dp:0]
+            }
+            lappend recs {*}[_input_split $vals $ts $ns 0.0]
+        }
+        if {[dl_exists $g:<ds>$dp]} {
+            set starts [dl_tcllist $g:obs_start_ms]
+            set nobs [dl_length $g:<ds>$dp]
+            for {set o 0} {$o < $nobs} {incr o} {
+                lappend recs {*}[_input_split [dl_tcllist $g:<ds>$dp:$o] \
+                                     [dl_tcllist $g:<dst>$dp:$o] \
+                                     [dl_tcllist $g:<dsn>$dp:$o] [lindex $starts $o]]
+            }
+        }
+        return [lsort -real -index 0 $recs]
+    }
+
+    # values/times/counts of one sublist -> {t values} records, t + t0
+    proc _input_split {vals ts ns t0} {
+        set out {}; set p 0
+        foreach t $ts n $ns {
+            if {$n eq ""} { set n 1 }
+            lappend out [list [expr {$t + $t0}] [lrange $vals $p [expr {$p + $n - 1}]]]
+            incr p $n
+        }
+        return $out
+    }
+
+    # A record's values -> its numeric fields (nf of them), or "" when the
+    # record does not have them (text that does not split into numbers)
+    proc _input_fields {values encoding sep nf} {
+        if {$encoding eq "text"} {
+            set s [string trimright [lindex $values 0] \x00]
+            set values [expr {$sep eq " " ? [regexp -all -inline {\S+} $s] : [split $s $sep]}]
+        }
+        if {[llength $values] < $nf} { return "" }
+        set out {}
+        foreach v [lrange $values 0 [expr {$nf - 1}]] {
+            set v [string trim $v]
+            if {![string is double -strict $v]} { return "" }
+            lappend out $v
+        }
+        return $out
+    }
+
+    proc _json_str {s} {
+        set s [string map [list \\ \\\\ \" \\\" \n \\n \r \\r \t \\t] $s]
+        regsub -all {[\x00-\x1f]} $s {} s
+        return "\"$s\""
+    }
+    proc _json_scalar {v} {
+        if {[string is double -strict $v] && ![string is boolean -strict $v] && \
+                [string tolower $v] ni {nan inf -inf infinity -infinity}} {
+            return $v
+        }
+        return [_json_str $v]
+    }
+    proc _json_obj {pairs {scalar 1}} {
+        set parts {}
+        foreach {k v} $pairs {
+            lappend parts "[_json_str $k]:[expr {$scalar ? [_json_scalar $v] : $v}]"
+        }
+        return "{[join $parts ,]}"
+    }
+    proc _json_strlist {l} {
+        return "\[[join [lmap x $l {_json_str $x}] ,]\]"
+    }
+
+    # One declared input into trials (see RECORDED STREAMS above).
+    proc _add_input {trials g obsid name d have} {
+        set base input_[_colname $name]
+        if {"${base}_t" in $have || $base in $have} return
+        set dp       [dict get $d stream]
+        set fields   [dict get $d fields]
+        set nf       [llength $fields]
+        set encoding [dict get $d encoding]
+        set sep      [expr {[dict exists $d sep] ? [dict get $d sep] : " "}]
+        set discrete [expr {[dict exists $d continuous] && ![dict get $d continuous]}]
+        set starts   [dl_tcllist $g:obs_start_ms]
+        set ftype    [expr {$encoding eq "int" ? "long" : "float"}]
+
+        # the samples
+        if {$discrete} {
+            set tl [_input_timeline $g $dp]
+            set rows [_input_rows_disc $tl $obsid $starts $encoding $sep $nf]
+            set none [expr {![llength $tl]}]
+        } else {
+            set width [expr {[dict exists $d width] && [dict get $d width] ne "" ? [dict get $d width] : $nf}]
+            set rows [_input_rows_cont $g $dp $obsid $encoding $sep $nf $width]
+            set none [expr {![dl_exists $g:<ds>$dp]}]
+        }
+        if {$none} {
+            puts "df: input $name ($dp) is in ess/inputs/recorded but has no\
+                  records in the file -- ${base}_* are empty"
+        }
+        dl_local tcol [dl_llist]
+        for {set j 0} {$j < $nf} {incr j} { dl_local f$j [dl_llist] }
+        foreach row $rows {
+            lassign $row ts cols
+            dl_append $tcol [dl_flist {*}$ts]
+            for {set j 0} {$j < $nf} {incr j} {
+                dl_append [set f$j] [dl_create $ftype {*}[lindex $cols $j]]
+            }
+        }
+        dl_set $trials:${base}_t $tcol
+        for {set j 0} {$j < $nf} {incr j} {
+            dl_set $trials:${base}_[_colname [lindex $fields $j]] [set f$j]
+        }
+
+        # side streams: discrete, numeric, one value each. One with no
+        # records anywhere in the file (a swipe channel in a protocol that
+        # never swipes) gets no columns: it was matched, never published.
+        set side_cols {}
+        set events {}
+        if {[dict exists $d events]} { set events [dict get $d events] }
+        foreach {role sdp} [dict get $d side] {
+            set stl [_input_timeline $g $sdp]
+            if {![llength $stl]} continue
+            set sb ${base}_[_colname $role]
+            lappend side_cols $role $sb
+            set srows [_input_rows_disc $stl $obsid $starts text " " 1 \
+                           [expr {$role ni $events}]]
+            dl_local st [dl_llist]; dl_local sv [dl_llist]
+            foreach row $srows {
+                lassign $row ts cols
+                dl_append $st [dl_flist {*}$ts]
+                dl_append $sv [dl_flist {*}[lindex $cols 0]]
+            }
+            dl_set $trials:${sb}_t $st
+            dl_set $trials:$sb $sv
+        }
+
+        # the descriptor, per row: config values in force at each onset
+        set ctl {}
+        foreach cdp [dict get $d config] { dict set ctl $cdp [_input_timeline $g $cdp] }
+        set fixed [list \
+            "\"kind\":[_json_str [dict get $d kind]]" \
+            "\"frame\":[_json_str [dict get $d frame]]" \
+            "\"fields\":[_json_strlist $fields]" \
+            "\"stream\":[_json_str $dp]"]
+        foreach k {units timestamps derived_from status} {
+            if {[dict exists $d $k]} { lappend fixed "[_json_str $k]:[_json_str [dict get $d $k]]" }
+        }
+        if {[dict exists $d owners]} { lappend fixed "\"owners\":[_json_strlist [dict get $d owners]]" }
+        lappend fixed "\"meta\":[_json_obj [dict get $d meta]]"
+        set sidej {}
+        foreach {role sb} $side_cols { lappend sidej $role [_json_str $sb] }
+        lappend fixed "\"side\":[_json_obj $sidej 0]"
+        set evj [lmap r $events { expr {[dict exists $side_cols $r] ? $r : [continue]} }]
+        lappend fixed "\"events\":[_json_strlist $evj]"
+        set fixed [join $fixed ,]
+        dl_local desc [dl_slist]
+        foreach o $obsid {
+            set onset [lindex $starts $o]
+            set cfg {}
+            dict for {cdp recs} $ctl {
+                set v [_input_at $recs $onset]
+                if {$v ne ""} { lappend cfg $cdp [string trimright [join $v " "] \x00] }
+            }
+            dl_append $desc "{$fixed,\"config\":[_json_obj $cfg]}"
+        }
+        dl_set $trials:$base $desc
+    }
+
+    # The value in force at time t: the last record at or before it, else
+    # the first one after (a value published just inside the obs). "" if none.
+    proc _input_at {recs t} {
+        set v ""
+        foreach r $recs {
+            if {[lindex $r 0] <= $t} { set v [lindex $r 1] } else {
+                if {$v eq ""} { set v [lindex $r 1] }
+                break
+            }
+        }
+        return $v
+    }
+
+    # A continuous (obs-limited) input: one row per trial from that obs's
+    # own <ds>/<dst>/<dsn>: {times {field0-values field1-values ...}}, times
+    # in ms from obs onset. A sample is `width` values, its fields the first
+    # nf of them. Binary records of exactly one sample each go through dl_*
+    # whole; anything else (text, a buffered record holding several samples
+    # under one time) record by record.
+    proc _input_rows_cont {g dp obsid encoding sep nf {width ""}} {
+        if {$width eq ""} { set width $nf }
+        set rows {}
+        set empty [lrepeat $nf {}]
+        if {![dl_exists $g:<ds>$dp]} {
+            foreach o $obsid { lappend rows [list {} $empty] }
+            return $rows
+        }
+        foreach o $obsid {
+            dl_local ix [dl_ilist $o]
+            dl_local n  [dl_unpack [dl_choose $g:<dsn>$dp $ix]]
+            dl_local t  [dl_unpack [dl_choose $g:<dst>$dp $ix]]
+            if {![dl_length $n]} { lappend rows [list {} $empty]; continue }
+            if {$encoding ne "text" && [dl_min $n] == $width && [dl_max $n] == $width} {
+                dl_local v [dl_unpack [dl_choose $g:<ds>$dp $ix]]
+                dl_local k [dl_mod [dl_fromto 0 [dl_length $v]] $width]
+                set cols {}
+                for {set j 0} {$j < $nf} {incr j} {
+                    lappend cols [dl_tcllist [dl_select $v [dl_eq $k $j]]]
+                }
+                lappend rows [list [dl_tcllist $t] $cols]
+                continue
+            }
+            set ts {}; set cols $empty
+            foreach r [_input_split [dl_tcllist $g:<ds>$dp:$o] [dl_tcllist $t] [dl_tcllist $n] 0.0] {
+                lassign $r rt vals
+                # a binary record of several samples (buffered): k*width
+                # values under one time -- each sample gets the record's time
+                set chunks [list $vals]
+                if {$encoding ne "text" && [llength $vals] > $width && [llength $vals] % $width == 0} {
+                    set chunks {}
+                    for {set p 0} {$p < [llength $vals]} {incr p $width} {
+                        lappend chunks [lrange $vals $p [expr {$p + $width - 1}]]
+                    }
+                }
+                foreach c $chunks {
+                    set f [_input_fields $c $encoding $sep $nf]
+                    if {$f eq ""} continue
+                    lappend ts $rt
+                    for {set j 0} {$j < $nf} {incr j} {
+                        lset cols $j [concat [lindex $cols $j] [lindex $f $j]]
+                    }
+                }
+            }
+            lappend rows [list $ts $cols]
+        }
+        return $rows
+    }
+
+    # A discrete input or side stream (recorded for the whole file): one row
+    # per trial from the file's timeline (_input_timeline), the records from
+    # the trial's onset up to the next obs's onset -- an edge just after
+    # ENDOBS is still this trial's -- led by the state at onset (the last
+    # record before it, at its own negative time) unless prior is 0: an
+    # EVENT stream (a commit) has no state at onset, only its own records.
+    proc _input_rows_disc {tl obsid starts encoding sep nf {prior 1}} {
+        set times [lmap r $tl {lindex $r 0}]
+        set nst [llength $starts]
+        set rows {}
+        foreach o $obsid {
+            set on  [lindex $starts $o]
+            set off [expr {$o + 1 < $nst ? [lindex $starts [expr {$o + 1}]] : Inf}]
+            # last record strictly before onset
+            set k [lsearch -sorted -real -bisect $times $on]
+            while {$k >= 0 && [lindex $times $k] >= $on} { incr k -1 }
+            if {!$prior} { set k [expr {$k + 1}] }
+            set ts {}; set cols [lrange [lrepeat $nf {}] 0 end]
+            for {set i [expr {max($k, 0)}]} {$i < [llength $tl]} {incr i} {
+                set t [lindex $times $i]
+                if {$t >= $off} break
+                if {$t < $on && $i != $k} continue
+                set f [_input_fields [lindex $tl $i 1] $encoding $sep $nf]
+                if {$f eq ""} continue
+                lappend ts [expr {$t - $on}]
+                for {set j 0} {$j < $nf} {incr j} {
+                    lset cols $j [concat [lindex $cols $j] [lindex $f $j]]
+                }
+            }
+            lappend rows [list $ts $cols]
+        }
+        return $rows
     }
 
     # One digital stream's edges into trials as BASE_t (ms from obs onset)

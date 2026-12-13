@@ -977,6 +977,12 @@ namespace eval ess {
         # the documented value rather than whatever the previous protocol
         # set. Sources default to the RIG's binding when it has one, so a
         # protocol need not -- and should not -- name hardware.
+        # A second init without a deinit used to leave the first one's
+        # sample handlers registered -- they check only that the dial is
+        # active, not that their source is still selected -- so a protocol
+        # switching sources kept being driven by the old one. Start clean.
+        if { $dial_active } { dial_deinit }
+
         variable dial_bound_sources
         variable dial_source_origin
         if { [llength $dial_bound_sources] } {
@@ -1139,6 +1145,15 @@ namespace eval ess {
         # Consequence worth having: the cursor now tracks whenever the dial is
         # armed, regardless of which state the machine happens to be in, and
         # at the device's rate rather than the SM's.
+        # Every stick source reads slider/position: declare it, so the data
+        # file records the stick itself and not only the cursor it drives
+        # (slider_declare; dial_deinit retracts the dial's claim).
+        # dial_init does not deinit first, so drop a previous init's claim.
+        catch { input_retract_owner dial }
+        foreach s {swipe ring rate threshold} {
+            if { $s in $dial_sources } { catch { slider_declare dial }; break }
+        }
+
         if { "swipe" in $dial_sources } {
             dservAddExactMatch slider/position
             dpointAddScript    slider/position ::ess::dial_slider_sample
@@ -1219,6 +1234,41 @@ namespace eval ess {
         dservSet ess/dial_active 1
         dial_publish_sources
         dial_publish_geometry
+        catch { dial_declare }
+    }
+
+    # Declare the cursor to the input registry (lib/ess_inputs-1.0.tm): a
+    # pointer in screen degrees, "x,y,show,in_band" about the dial's center
+    # (the screen's center -- no offset exists), with ess/dial/geometry and
+    # ess/dial/params as config and each commit (ess/dial/commit) as a side
+    # stream. derived_from names the devices its sources read, so a reader
+    # can find the stick a cursor came from. dial_deinit retracts it. Never
+    # fails the init: a declaration that cannot be made is a warning.
+    proc dial_declare {} {
+        variable dial_sources
+        variable dial_pointer_dpoint
+        set from {}
+        foreach src $dial_sources {
+            switch -- $src {
+                swipe - ring - rate - threshold { lappend from slider }
+                sectors - joystick              { lappend from joystick }
+                mouse                           { lappend from mouse }
+                touch                           { lappend from touch }
+            }
+        }
+        if { [catch {
+            input_declare dial pointer -stream $dial_pointer_dpoint \
+                -encoding text -sep , -fields {x y show band} \
+                -units deg -timestamps host \
+                -config {ess/dial/geometry ess/dial/params} \
+                -side {commit ess/dial/commit} -events commit \
+                -derived_from [join [lsort -unique $from] ,] \
+                -meta {origin screen_center angle rad_ccw_from_x} \
+                -owner dial
+        } err] } {
+            catch { ess_warning "dial: cursor not declared as an input ($err)" \
+                        "inputs" }
+        }
     }
 
     # Always publishes the gate, even when no dial was active.
@@ -1252,6 +1302,7 @@ namespace eval ess {
         dial_disarm
         set dial_active 0
         dservSet ess/dial_active 0
+        catch { input_retract_owner dial }
         # Clear the companions too, so the panel cannot show a previous
         # system's sources or arc if it is ever displayed again.
         dservSet ess/dial/sources {}
@@ -1314,6 +1365,80 @@ namespace eval ess {
         variable dial_radius
         dservSet ess/dial/geometry \
             "$dial_arc_center,$dial_arc_halfwidth,$dial_radius"
+        dial_publish_params
+    }
+
+    # ess/dial/params -- what the dial is running with, as a REPORT: the
+    # effective values of every option, after dial_init's defaults, the
+    # protocol's options, the rig's settings and any *_tune. Nothing reads
+    # it back as configuration. It exists so a data file holds the dial's
+    # parameters (the dial declares it as config to the input registry,
+    # which records it for the whole file): ring tolerance, stick scales,
+    # rates and the scale the `ring` source has LEARNED -- none of which
+    # ess/dial/geometry carries.
+    #
+    # A flat dict of single tokens (a list value is comma-joined), so a
+    # reader in any language can split it. Published with the geometry, by
+    # each *_tune, and at every dial_arm (which catches the learned ring
+    # scale once a trial); an unchanged value is not republished, so the
+    # file records changes only.
+    variable dial_params_last ""
+    proc dial_publish_params {} {
+        variable dial_params_last
+        set p {}
+        foreach { k var } {
+            sources          dial_sources
+            source_origin    dial_source_origin
+            arc_center       dial_arc_center
+            arc_halfwidth    dial_arc_halfwidth
+            radius           dial_radius
+            ring_tolerance   dial_ring_tolerance
+            deadband_deg     dial_deadband_deg
+            pointer_dpoint   dial_pointer_dpoint
+            mouse_scale      dial_mouse_scale
+            mouse_mode       dial_mouse_mode
+            dpad_rate        dial_dpad_rate
+            dpad_accel       dial_dpad_accel
+            dpad_rate_max    dial_dpad_rate_max
+            dpad_commit      dial_dpad_commit
+            stick_rate       dial_stick_rate
+            stick_deadzone   dial_stick_deadzone
+            stick_expo       dial_stick_expo
+            stick_min_scale  dial_stick_min_scale
+            stick_scale      dial_stick_scale
+            stick_invert     dial_stick_invert
+            stick_commit_dp  dial_stick_commit_dp
+            astick_rate      dial_astick_rate
+            astick_deadzone  dial_astick_deadzone
+            astick_expo      dial_astick_expo
+            astick_scale     dial_astick_scale
+            astick_commit    dial_astick_commit
+            threshold_frac    dial_threshold_frac
+            threshold_release dial_threshold_release
+            threshold_scale   dial_threshold_scale
+        } {
+            variable $var
+            if { ![info exists $var] } continue
+            set v [join [set $var] ,]
+            if { $v eq "" } { set v - }
+            lappend p $k [string map {" " ,} $v]
+        }
+        if { $p ne $dial_params_last } {
+            set dial_params_last $p
+            dservSet ess/dial/params $p
+        }
+    }
+
+    # ess/dial/commit -- each committed response, "angle_rad source", stamped
+    # with the dial's own report time (dial_time: the box's onset for
+    # threshold, the moment the commit was read otherwise). The dial
+    # declares it as a side stream of its pointer, so every commit is in
+    # the file whatever event, if any, the protocol logs for it.
+    proc dial_publish_commit { angle source ts } {
+        catch {
+            dservSetData ess/dial/commit $ts 1 \
+                "[format %.6f $angle] $source"
+        }
     }
 
     # ---------------------------------------------------------------------
@@ -1350,6 +1475,7 @@ namespace eval ess {
             error "::ess::dial_set_mouse_mode: mode must be pointer or arc, not '$mode'"
         }
         set dial_mouse_mode $mode
+        dial_publish_params
         return $dial_mouse_mode
     }
 
@@ -1566,6 +1692,8 @@ namespace eval ess {
         # past the fraction, that crossing is this window's answer -- a
         # level, not an edge, so a stick held out at the open counts.
         dial_threshold_open_window
+        # once a trial: the params as armed, the ring's learned scale with them
+        dial_publish_params
     }
 
     # Re-open the response window WITHOUT resetting where the cursor is.
@@ -2096,6 +2224,7 @@ namespace eval ess {
                 default   { error "::ess::dial_dpad_tune: unknown option '$k'" }
             }
         }
+        dial_publish_params
         return [list -rate $dial_dpad_rate -accel $dial_dpad_accel \
                     -rate_max $dial_dpad_rate_max]
     }
@@ -2583,6 +2712,7 @@ namespace eval ess {
             error "::ess::dial_astick_tune: deadzone is a FRACTION of full\
                    scale, in [0,1)"
         }
+        dial_publish_params
         return [list rate $dial_astick_rate deadzone $dial_astick_deadzone \
                      expo $dial_astick_expo scale $dial_astick_scale \
                      commit $dial_astick_commit max_dt $dial_astick_max_dt \
@@ -2648,6 +2778,7 @@ namespace eval ess {
             set dial_threshold_release [expr {0.6*$dial_threshold_frac}]
         }
         dial_threshold_check
+        dial_publish_params
         return [list frac $dial_threshold_frac release $dial_threshold_release \
                     scale $dial_threshold_scale]
     }
@@ -2934,6 +3065,8 @@ namespace eval ess {
             }
             set dial_pending       ""
             set dial_armed_time    0
+            dial_publish_commit $dial_report_angle $dial_report_source \
+                $dial_report_time
             return $dial_report_angle
         }
 
@@ -2943,6 +3076,7 @@ namespace eval ess {
                 set dial_report_angle  $a
                 set dial_report_time   [now]
                 set dial_report_source $src
+                dial_publish_commit $a $src $dial_report_time
                 # Stop accepting, but leave the cursor ALONE. Whether a
                 # committed response should stay visible is a protocol
                 # choice -- ricochet lets the swipe release clear it,
