@@ -911,7 +911,7 @@ namespace eval df {
             set none [expr {![llength $tl]}]
         } else {
             set width [expr {[dict exists $d width] && [dict get $d width] ne "" ? [dict get $d width] : $nf}]
-            set rows [_input_rows_cont $g $dp $obsid $encoding $sep $nf $width $tfi]
+            set rows [_input_rows_cont $g $dp $obsid $encoding $sep $nf $width $tfi $ftype]
             set none [expr {![dl_exists $g:<ds>$dp]}]
         }
         if {$none} {
@@ -1018,8 +1018,27 @@ namespace eval df {
     # nf of them. Binary records of exactly one sample each go through dl_*
     # whole; anything else (text, a buffered record holding several samples
     # under one time) record by record.
-    proc _input_rows_cont {g dp obsid encoding sep nf {width ""} {tfi -1}} {
+    # dl_scanFields (dlsh 2026-12) scans a whole obs of text records into
+    # columns in C; an older dlsh has none, and the Tcl loop does it. ""
+    # = find out on first use; a test sets 0 or 1 to force a path.
+    variable scan_fields ""
+    proc _scan_fields {} {
+        variable scan_fields
+        if {$scan_fields eq ""} {
+            set scan_fields [expr {[info commands ::dl_scanFields] ne ""}]
+        }
+        return $scan_fields
+    }
+
+    proc _input_rows_cont {g dp obsid encoding sep nf {width ""} {tfi -1} {ftype float}} {
         if {$width eq ""} { set width $nf }
+        set scan [expr {$encoding eq "text" && [_scan_fields]}]
+        if {$scan} {
+            # a record is kept when its first nf fields are all numbers --
+            # integral ones for an integer column -- as the Tcl path does
+            set types [lrepeat $nf [expr {$ftype eq "long" ? "int" : "float"}]]
+            set sepopt [expr {$sep eq " " ? {} : [list -sep $sep]}]
+        }
         set rows {}
         set empty [lrepeat $nf {}]
         if {![dl_exists $g:<ds>$dp]} {
@@ -1031,6 +1050,19 @@ namespace eval df {
             dl_local n  [dl_unpack [dl_choose $g:<dsn>$dp $ix]]
             dl_local t  [dl_unpack [dl_choose $g:<dst>$dp $ix]]
             if {![dl_length $n]} { lappend rows [list {} $empty]; continue }
+            if {$scan} {
+                dl_local s [dl_unpack [dl_choose $g:<ds>$dp $ix]]
+                if {[dl_datatype $s] eq "string" && [dl_length $s] == [dl_length $t]} {
+                    dl_local c [dl_scanFields {*}$sepopt -types $types -valid $s]
+                    set ok $c:$nf
+                    set cols {}
+                    for {set j 0} {$j < $nf} {incr j} {
+                        lappend cols [dl_tcllist [dl_select $c:$j $ok]]
+                    }
+                    lappend rows [list [dl_tcllist [dl_select $t $ok]] $cols]
+                    continue
+                }
+            }
             if {$encoding ne "text" && [dl_min $n] == $width && [dl_max $n] == $width} {
                 dl_local v [dl_unpack [dl_choose $g:<ds>$dp $ix]]
                 dl_local k [dl_mod [dl_fromto 0 [dl_length $v]] $width]

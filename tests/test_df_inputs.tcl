@@ -248,6 +248,57 @@ check "no stick fields added" [dl_exists $t2:input_stick_x] 0
 check "others still added"    [dl_exists $t2:input_pad_dir] 1
 
 # ---- a file with no key: untouched --------------------------------------------
+# ---- text records: the dl_scanFields path and the Tcl path agree ----------
+# Ragged, non-numeric, extra-field and padded records, comma- and
+# whitespace-separated, each converted with df::scan_fields forced to 0 (the
+# Tcl loop, what an older dlsh gets) and to 1 (dl_scanFields).
+if {[info commands dl_scanFields] ne ""} {
+    set gt [dg_create]
+    dl_set $gt:obs_start_ms [dl_flist 0 1000]
+    obs_col $gt ess/x/comma string {
+        {{1,2,1 3,4 x,5,1 " 6 , 7 ,0" 8,9,1,extra 1e3,-2,0} {1 2 3 4 5 6} {1 1 1 1 1 1}}
+        {{,,, 1,2,} {7 8} {1 1}}
+    }
+    obs_col $gt ess/x/space string {
+        {{"1 2" "  3\t4  " "5" "6 x" "7 8 9"} {1 2 3 4 5} {1 1 1 1 1}}
+        {{} {} {}}
+    }
+    set tk [dict create version 1 inputs [dict create \
+        comma {kind pointer frame screen stream ess/x/comma fields {x y show}
+               encoding text sep , units deg timestamps host config {} side {}
+               meta {} derived_from {} owners t continuous 1 obs_limited 1
+               status live missing_config {}} \
+        space {kind xy frame screen stream ess/x/space fields {x y}
+               encoding text sep { } units deg timestamps host config {} side {}
+               meta {} derived_from {} owners t continuous 1 obs_limited 1
+               status live missing_config {}} \
+    ]]
+    session_col $gt ess/inputs/recorded string [list $tk] {-0.1}
+    set got {}
+    foreach mode {0 1} {
+        set df::scan_fields $mode
+        set tt [dg_create]
+        dl_set $tt:obsid [dl_ilist 0 1]
+        df::add_recorded_streams $tt $gt
+        set out {}
+        foreach col [lsort [lsearch -all -inline [dg_tclListnames $tt] input_*_*]] {
+            lappend out $col [dl_datatype $tt:$col:0] \
+                [lmap row [dl_tcllist $tt:$col] { r $row }]
+        }
+        lappend got $out
+    }
+    set df::scan_fields ""
+    check "text: dl_scanFields and the Tcl loop give the same columns" \
+        [lindex $got 1] [lindex $got 0]
+    check "text: the records kept (comma)" \
+        [lrange [lindex $got 1] 0 2] [list input_comma_show float [list [r {1 0 1 0}] {}]]
+    check "text: whitespace runs and tabs (space)" \
+        [lsearch -inline -exact -index 0 [lmap {a b c} [lindex $got 1] {list $a $c}] input_space_x] \
+        [list input_space_x [list [r {1 3 7}] {}]]
+} else {
+    puts "skip text-path parity: this dlsh has no dl_scanFields"
+}
+
 set g0 [dg_create]
 dl_set $g0:obs_start_ms [dl_flist 0]
 set t3 [dg_create]
