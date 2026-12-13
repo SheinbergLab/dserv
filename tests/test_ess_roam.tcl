@@ -361,6 +361,21 @@ check "gate published false" $::DP(ess/roam_active) 0
 check "pointer hidden"       $::DP(ess/dial/pointer) "0.0000,0.0000,0,0"
 check "not moving"           [::ess::roam_is_moving] 0
 
+puts "\nroam declares itself to the input registry (the real ess_inputs):"
+source [file join $::REPO lib ess_inputs-1.0.tm]
+::ess::inputs_clear
+::ess::roam_init -sources rate -arena {circle 8} -scale 10
+set d [::ess::input_declared roam]
+check "roam: pointer on the pose stream"   [list [dict get $d kind] [dict get $d stream]] {pointer ess/roam/pos}
+check "roam: x y t, t its own time"        [list [dict get $d fields] [dict get $d time_field]] {{x y t} t}
+check "roam: logged buffered as before"    [dict get $d bufsize] 120
+check "roam: rate is derived from the stick" [dict get $d derived_from] slider
+check "roam: the stick is declared too"     [dict exists [::ess::input_declared] slider] [expr {[info commands ::ess::slider_declare] ne ""}]
+check "roam: geometry is not config"       [expr {"ess/roam/geometry" in [dict get $d config]}] 0
+check "roam: regions and wall are sides"   [dict keys [dict get $d side]] {regions wall}
+::ess::roam_deinit
+check "roam_deinit retracts"               [dict exists [::ess::input_declared] roam] 0
+
 puts ""
 if { $FAIL } { puts "FAILURES"; exit 1 }
 puts "all checks passed"

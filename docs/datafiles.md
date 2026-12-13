@@ -166,6 +166,20 @@ unchanged; this is every press, drag and release beside them.
 by the dial's and the sling's mouse sources, with `mouse/event/range` as
 config. Touch and mouse are *sparse*: no value at file open is normal and
 not warned about.
+**`roam`** — the roamed agent's pose, `ess/roam/pos` (`float[3]` `x y t`,
+degrees about the screen center; `t` = ms since `roam_start`), declared by
+`roam_init`, derived from the stick (`rate`) or the joystick (`sectors`).
+It is logged as it always was, obs-limited with a 120-byte buffer, and
+declares `-time_field t`, so `input_roam_t` times each sample of a buffered
+record by its own `t` (the record's time plus the offset from its first
+sample) and `t` gets no column of its own. Config `ess/roam/layout`,
+`ess/roam/sources`; side streams `regions` and `wall`. The arena
+(`ess/roam/geometry`) stays obs-limited in the obs DG rather than config.
+**`sling`** — the live pull, `ess/sling/pull` (`dx dy vx vy frac show`,
+degrees from the anchor), declared by `sling_init`, with
+`ess/sling/geometry` and `ess/sling/sources` as config and side streams
+`release` (an event, `"vx,vy,dx,dy,frac,source"`) and `state` (the state
+word). Before this the framework recorded none of the sling.
 
 `add_recorded_streams` then adds, for each declared input `NAME`:
 
@@ -174,7 +188,7 @@ not warned about.
 | `input_NAME` | a JSON object: `kind`, `frame`, `fields`, `stream`, `units`, `timestamps`, `owners`, `derived_from`, `status`, `meta`, `side` (role → column base), `events` (the side roles that are events) and `config`: each config datapoint's value in force at the obs onset |
 | `input_NAME_t` | ms from obs onset, one per sample |
 | `input_NAME_<field>` | one column per declared field (`x`, `y`, `dir`, ...): float, or long for int-encoded `dir8`/`buttons` |
-| `input_NAME_<role>_t`, `input_NAME_<role>` | each side stream (`engaged`, `commit`, ...) that has records in the file, float |
+| `input_NAME_<role>_t`, `input_NAME_<role>` | each side stream (`engaged`, `commit`, ...) that has records in the file: the first number of each record, float -- or, for a stream with any record whose first field is not a number (a state word, a comma-joined release), the whole record, string |
 
 - A discrete input's and a side stream's rows start with the state at
   onset, the last record before the obs, at its own negative time, and run

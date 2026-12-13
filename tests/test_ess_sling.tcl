@@ -483,6 +483,19 @@ check "gate published false" $::DP(ess/sling_active) 0
 check "pull hidden"          [lindex [pull_dp] 5] 0
 check "not active"           [::ess::sling_active] 0
 
+puts "\nthe sling declares itself to the input registry (the real ess_inputs):"
+source [file join $::REPO lib ess_inputs-1.0.tm]
+::ess::inputs_clear
+::ess::sling_init -sources {stick touch} -scale 1.0
+set d [::ess::input_declared sling]
+check "sling: pointer on the live pull"    [list [dict get $d kind] [dict get $d stream] [dict get $d sep]] {pointer ess/sling/pull ,}
+check "sling: the pull's fields"           [dict get $d fields] {dx dy vx vy frac show}
+check "sling: release and state recorded"  [dict get $d side] {release ess/sling/release state ess/sling/state}
+check "sling: the release is an event"     [dict get $d events] release
+check "sling: derived from stick and touch" [dict get $d derived_from] slider,touch
+::ess::sling_deinit
+check "sling_deinit retracts"              [dict exists [::ess::input_declared] sling] 0
+
 puts ""
 if { $FAIL } { puts "FAILURES"; exit 1 }
 puts "all checks passed"

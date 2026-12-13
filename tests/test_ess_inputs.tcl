@@ -65,6 +65,12 @@ check "text sep"              [dict get $d sep] ,
 ::ess::input_declare ml xy -stream x -side {a p
         b q} -events b -owner t
 check "-events kept" [dict get [::ess::input_declared ml] events] b
+check "-bufsize without -time_field refused" \
+    [catch { ::ess::input_declare bf xy -stream x -bufsize 120 }] 1
+check "-time_field must be a field" \
+    [catch { ::ess::input_declare bf xy -stream x -fields {x y} -time_field t }] 1
+check "-bufsize must be a count" \
+    [catch { ::ess::input_declare bf xy -stream x -fields {x y t} -bufsize big -time_field t }] 1
 check "-events must name a side role" \
     [catch { ::ess::input_declare ml2 xy -stream x -side {a p} -events z }] 1
 check "multi-line list literal canonicalized" [dict get [::ess::input_declared ml] side] {a p b q}
@@ -248,6 +254,12 @@ check "a non-sparse continuous input still warns" \
     [llength [lsearch -all -glob $::warnings "*nothing has published nowhere/yet*"]] 1
 ::ess::input_retract stick2
 check "touch is recorded obs-limited, unbuffered" [rule mtouch/event] {1 0 1}
+::ess::input_declare pose pointer -stream ess/roam/pos -fields {x y t} -width 3 \
+    -bufsize 120 -time_field t -owner roam
+set ::matches {}
+::ess::input_log_matches /tmp/t.ess
+check "a -bufsize stream is logged obs-limited and buffered" [rule ess/roam/pos] {1 120 1}
+::ess::input_retract pose
 check "its screen config is recorded for the file" [rule ess/screen_halfx] {0 0 1}
 
 ::ess::touch_deinit

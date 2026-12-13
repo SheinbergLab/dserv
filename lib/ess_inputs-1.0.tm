@@ -95,6 +95,14 @@ namespace eval ess {
     #                     swipe's angle) rather than states (engaged): a
     #                     trial gets only its own records of them, not the
     #                     last one before onset as the state in force
+    #   -bufsize n        log a continuous stream BUFFERED, n bytes a
+    #                     record -- only for a payload that carries each
+    #                     sample's own time (roam's pose), which -time_field
+    #                     names; default 0, unbuffered
+    #   -time_field f     the field holding each sample's own time, in ms
+    #                     (any origin): a reader times a buffered record's
+    #                     later samples from it rather than giving them all
+    #                     the record's time
     #   -sparse 0|1       the stream publishes only when the subject acts
     #                     (touch, mouse): no value at open is normal, so it
     #                     is not warned about (default 0)
@@ -135,7 +143,7 @@ namespace eval ess {
                    encoding [dict get $k encoding] sep " " \
                    frame [dict get $k frame] units "" timestamps host \
                    config {} side {} events {} meta {} derived_from "" \
-                   owner protocol width "" sparse 0]
+                   owner protocol width "" sparse 0 bufsize 0 time_field ""]
         foreach { opt v } $args {
             switch -- $opt {
                 -stream       { dict set d stream $v }
@@ -149,6 +157,8 @@ namespace eval ess {
                 -side         { dict set d side $v }
                 -events       { dict set d events $v }
                 -sparse       { dict set d sparse [expr {$v ? 1 : 0}] }
+                -bufsize      { dict set d bufsize $v }
+                -time_field   { dict set d time_field $v }
                 -meta         { dict set d meta $v }
                 -derived_from { dict set d derived_from $v }
                 -owner        { dict set d owner $v }
@@ -186,6 +196,19 @@ namespace eval ess {
                    [dict get $d width] < [llength [dict get $d fields]] } {
             error "::ess::input_declare $name: -width must be an integer, at\
                    least the number of fields"
+        }
+        if { ![string is integer -strict [dict get $d bufsize]] ||
+             [dict get $d bufsize] < 0 } {
+            error "::ess::input_declare $name: -bufsize wants a byte count"
+        }
+        if { [dict get $d time_field] ne "" &&
+             [dict get $d time_field] ni [dict get $d fields] } {
+            error "::ess::input_declare $name: -time_field must be one of\
+                   its fields"
+        }
+        if { [dict get $d bufsize] > 0 && [dict get $d time_field] eq "" } {
+            error "::ess::input_declare $name: -bufsize needs a -time_field:\
+                   buffering keeps only a record's first time"
         }
         if { [llength [dict get $d side]] % 2 } {
             error "::ess::input_declare $name: -side wants role dp pairs"
@@ -283,7 +306,9 @@ namespace eval ess {
             set dp [dict get $d stream]
             set obs [dict get $d continuous]
             if { $dp ni $matched } {
-                dservLoggerAddMatch $filename $dp $obs 0 1
+                set buf [expr {$obs && [dict exists $d bufsize] ?
+                               [dict get $d bufsize] : 0}]
+                dservLoggerAddMatch $filename $dp $obs $buf 1
                 lappend matched $dp
             }
             foreach { role sdp } [dict get $d side] {

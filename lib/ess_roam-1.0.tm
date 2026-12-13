@@ -885,7 +885,42 @@ namespace eval ess {
         dservSet ess/roam/layout  $roam_pose_layout
         roam_publish_geometry
         roam_pointer_hide
+        catch { roam_declare }
         return
+    }
+
+    # Declare the roamed agent to the input registry (lib/ess_inputs-1.0.tm)
+    # as `roam`: a pointer on the pose stream (float[3] x y t, degrees about
+    # the screen center; t = ms since roam_start, the sample's own time),
+    # logged exactly as the roam_active block in ::ess::file_open always
+    # has -- obs-limited, 120-byte buffer -- so the forage extractor reads
+    # the same file, and df times each buffered sample by its t. derived
+    # from the device(s) its sources read. ess/roam/geometry is NOT config:
+    # it is obs-limited on purpose (the roam_active block says why), and a
+    # whole-file config match would replace that. The regions and the wall
+    # are side streams. roam_deinit (and each re-init) retracts it.
+    proc roam_declare {} {
+        variable roam_sources
+        variable roam_pose_dpoint
+        set from {}
+        foreach s $roam_sources {
+            switch -- $s { rate { lappend from slider } sectors { lappend from joystick } }
+        }
+        if { [catch {
+            input_declare roam pointer -stream $roam_pose_dpoint \
+                -encoding float -fields {x y t} -width 3 \
+                -bufsize 120 -time_field t \
+                -frame screen -units deg -timestamps host \
+                -config {ess/roam/layout ess/roam/sources} \
+                -side {regions ess/roam/regions wall ess/roam/wall} \
+                -derived_from [join [lsort -unique $from] ,] \
+                -meta [list origin screen_center \
+                           t "ms since roam_start" \
+                           geometry "ess/roam/geometry, obs-limited, in the obs DG"] \
+                -owner roam
+        } err] } {
+            catch { ess_warning "roam: not declared as an input ($err)" "inputs" }
+        }
     }
 
     # Always publishes the gate, even when no roam was active: a gate

@@ -840,6 +840,11 @@ namespace eval df {
     # A record's values -> its numeric fields (nf of them), or "" when the
     # record does not have them (text that does not split into numbers)
     proc _input_fields {values encoding sep nf} {
+        # raw: the record's whole text as one value (a text side stream)
+        if {$encoding eq "raw"} {
+            set s [string trim [string trimright [join $values " "] \x00]]
+            return [expr {$s eq "" ? "" : [list $s]}]
+        }
         if {$encoding eq "text"} {
             set s [string trimright [lindex $values 0] \x00]
             set values [expr {$sep eq " " ? [regexp -all -inline {\S+} $s] : [split $s $sep]}]
@@ -892,6 +897,12 @@ namespace eval df {
         # are integers by definition however they were published (text)
         set ftype    [expr {$encoding eq "int" ||
                             [dict get $d kind] in {dir8 buttons} ? "long" : "float"}]
+        # a field holding each sample's own time (roam's pose t): it times
+        # the samples of a buffered record, and gets no column of its own
+        set tfi -1
+        if {[dict exists $d time_field] && [dict get $d time_field] ne ""} {
+            set tfi [lsearch -exact $fields [dict get $d time_field]]
+        }
 
         # the samples
         if {$discrete} {
@@ -900,7 +911,7 @@ namespace eval df {
             set none [expr {![llength $tl]}]
         } else {
             set width [expr {[dict exists $d width] && [dict get $d width] ne "" ? [dict get $d width] : $nf}]
-            set rows [_input_rows_cont $g $dp $obsid $encoding $sep $nf $width]
+            set rows [_input_rows_cont $g $dp $obsid $encoding $sep $nf $width $tfi]
             set none [expr {![dl_exists $g:<ds>$dp]}]
         }
         if {$none} {
@@ -918,12 +929,16 @@ namespace eval df {
         }
         dl_set $trials:${base}_t $tcol
         for {set j 0} {$j < $nf} {incr j} {
+            if {$j == $tfi} continue
             dl_set $trials:${base}_[_colname [lindex $fields $j]] [set f$j]
         }
 
-        # side streams: discrete, numeric, one value each. One with no
-        # records anywhere in the file (a swipe channel in a protocol that
-        # never swipes) gets no columns: it was matched, never published.
+        # side streams: discrete, one value each -- the first number of a
+        # record, or, for a stream with any record whose first field is not
+        # a number (a state word, a comma-joined release), the whole record
+        # as a string. One with no records anywhere in the file (a swipe
+        # channel in a protocol that never swipes) gets no columns: it was
+        # matched, never published.
         set side_cols {}
         set events {}
         if {[dict exists $d events]} { set events [dict get $d events] }
@@ -932,13 +947,21 @@ namespace eval df {
             if {![llength $stl]} continue
             set sb ${base}_[_colname $role]
             lappend side_cols $role $sb
-            set srows [_input_rows_disc $stl $obsid $starts text " " 1 \
+            set senc text
+            foreach r $stl {
+                if {[_input_fields [lindex $r 1] text " " 1] eq ""} { set senc raw; break }
+            }
+            set srows [_input_rows_disc $stl $obsid $starts $senc " " 1 \
                            [expr {$role ni $events}]]
             dl_local st [dl_llist]; dl_local sv [dl_llist]
             foreach row $srows {
                 lassign $row ts cols
                 dl_append $st [dl_flist {*}$ts]
-                dl_append $sv [dl_flist {*}[lindex $cols 0]]
+                if {$senc eq "raw"} {
+                    dl_append $sv [dl_slist {*}[lindex $cols 0]]
+                } else {
+                    dl_append $sv [dl_flist {*}[lindex $cols 0]]
+                }
             }
             dl_set $trials:${sb}_t $st
             dl_set $trials:$sb $sv
@@ -995,7 +1018,7 @@ namespace eval df {
     # nf of them. Binary records of exactly one sample each go through dl_*
     # whole; anything else (text, a buffered record holding several samples
     # under one time) record by record.
-    proc _input_rows_cont {g dp obsid encoding sep nf {width ""}} {
+    proc _input_rows_cont {g dp obsid encoding sep nf {width ""} {tfi -1}} {
         if {$width eq ""} { set width $nf }
         set rows {}
         set empty [lrepeat $nf {}]
@@ -1030,10 +1053,18 @@ namespace eval df {
                         lappend chunks [lrange $vals $p [expr {$p + $width - 1}]]
                     }
                 }
+                set tf0 ""
                 foreach c $chunks {
                     set f [_input_fields $c $encoding $sep $nf]
                     if {$f eq ""} continue
-                    lappend ts $rt
+                    # the record's time is its FIRST sample's; a time field
+                    # places the others relative to it
+                    if {$tfi >= 0 && [llength $chunks] > 1} {
+                        if {$tf0 eq ""} { set tf0 [lindex $f $tfi] }
+                        lappend ts [expr {$rt + ([lindex $f $tfi] - $tf0)}]
+                    } else {
+                        lappend ts $rt
+                    }
                     for {set j 0} {$j < $nf} {incr j} {
                         lset cols $j [concat [lindex $cols $j] [lindex $f $j]]
                     }

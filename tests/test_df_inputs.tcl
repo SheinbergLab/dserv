@@ -92,6 +92,17 @@ obs_col $g mtouch/event short {
 }
 session_col $g ess/screen_w string {1464} {-0.4}
 
+# roam pose: float[3] x y t, BUFFERED -- obs 0 has one record of three
+# poses (t 0, 8, 16 ms) under one time; obs 1 one pose
+obs_col $g ess/roam/pos float {
+    {{1 2 0  1.5 2.5 8  2 3 16} {10} {9}}
+    {{3 4 100} {5} {3}}
+    {{} {} {}}
+}
+# text side streams: a state word, and a comma-joined record
+session_col $g ess/sling/state string {idle armed} {900 2950}
+session_col $g ess/roam/regions string {3,1} {1005}
+
 # d-pad: discrete ints, between obs and inside
 session_col $g ess/joystick/dir long {-1 3} {500 2500}
 obs_col $g ess/joystick/dir long {
@@ -120,6 +131,11 @@ set key [dict create version 1 inputs [dict create \
             width 3 encoding int sep { } units px timestamps host
             config ess/screen_w side {} meta {} derived_from {} owners touch
             continuous 1 obs_limited 1 status live missing_config {} sparse 1} \
+    pose   {kind pointer frame screen stream ess/roam/pos fields {x y t}
+            width 3 encoding float sep { } units deg timestamps host
+            config {} side {state ess/sling/state regions ess/roam/regions}
+            meta {} derived_from {} owners roam continuous 1 obs_limited 1
+            status live missing_config {} bufsize 120 time_field t} \
     pad    {kind dir8 frame device stream ess/joystick/dir fields dir
             encoding int sep { } units {} timestamps box config {} side {}
             meta {convention {0-7 cw from up}} derived_from {}
@@ -173,6 +189,19 @@ check "commit t" [r [dl_tcllist $trials:input_cursor_commit_t:1]] [r {2.5}]
 check "touch: short x3 records split into fields" \
     [list [dl_tcllist $trials:input_touch_x:1] [dl_tcllist $trials:input_touch_y:1] \
          [dl_tcllist $trials:input_touch_type:1]] {{100 110} {200 205} {0 1}}
+check "buffered pose: each sample timed by its own t" \
+    [r [dl_tcllist $trials:input_pose_t:1]] [r {10 18 26}]
+check "buffered pose: x" [r [dl_tcllist $trials:input_pose_x:1]] [r {1 1.5 2}]
+check "a single-pose record keeps the record's time" \
+    [r [dl_tcllist $trials:input_pose_t:2]] [r {5}]
+check "the time field gets no column of its own" \
+    [lsearch -all -inline [dg_tclListnames $trials] input_pose*] \
+    {input_pose_t input_pose_x input_pose_y input_pose_state_t input_pose_state input_pose_regions_t input_pose_regions input_pose}
+check "a state-word side stream is kept as strings" \
+    [list [dl_tcllist $trials:input_pose_state:1] [dl_datatype $trials:input_pose_state:1]] \
+    {{idle armed} string}
+check "a comma-joined side record is kept whole" \
+    [dl_tcllist $trials:input_pose_regions:1] {3,1}
 check "touch: integer columns" [dl_datatype $trials:input_touch_x:1] long
 check "touch: screen config in the descriptor" \
     [expr {[string first {"ess/screen_w":1464} [dl_get $trials:input_touch 1]] >= 0}] 1

@@ -405,8 +405,24 @@ slider and the web inputs.
    stim2, `www/js` and the integer halves in `touch_init` are separate
    repos or behavior); retiring `touch.c`; `mtouch/touchvals` and
    `touch_reset` (dead, left).
-6. **Roam and sling.** Declare as derived pointers; sling gets
-   framework-level recording.
+6. **Roam and sling.** *Built 2026-12-13; desk-verified the same day
+   (forage8_astick with the virtual stick: buffered records unchanged, and
+   record-time gaps equal payload-t gaps exactly; sling/target_train by
+   touch: the release matched the target extractor's launch values, its
+   time 0.7-1.6 ms behind the commit's -- the stamping noted below):*
+   `roam_init` declares `roam` on the pose stream, logged exactly as
+   before (obs-limited, 120-byte buffer -- the forage extractor depends on
+   it), via two new registry options: `-bufsize` for a continuous stream
+   whose payload carries its own time, and `-time_field`, which df uses to
+   time each sample of a buffered record. The arena stays an obs-limited
+   record, not config (a whole-file config match would bring back the
+   stale-arena problem). `sling_init` declares `sling` on the live pull
+   with the release (event) and state as side streams -- the sling's
+   first framework-level recording. df now keeps a text side stream (a
+   state word, a comma-joined release) as strings. *Deferred:* the
+   release is stamped when published, not with the commit's own time; a
+   roam params report like `ess/dial/params`; roam's and the dial's shared
+   `ess/dial/pointer`.
 7. **Consumers.** replaylib emits `inputs` in the clip timing; dg_viewer
    draws per kind (gauge insets, screen-space ghosts, trace lane).
 

@@ -361,6 +361,38 @@ namespace eval ess {
         return [list reach $sling_reach v_max $sling_v_max min_frac $sling_min_frac]
     }
 
+    # Declare the sling to the input registry (lib/ess_inputs-1.0.tm) as
+    # `sling`: a pointer on the live pull ($sling_pull_dpoint,
+    # "dx,dy,vx,vy,frac,show", degrees from the anchor and dva/s), derived
+    # from the device(s) its sources read, with ess/sling/geometry and
+    # ess/sling/sources as config, the release (an event: "vx,vy,dx,dy,
+    # frac,source", the one that belongs in the data file) and the state
+    # word as side streams. Before this the framework recorded none of it.
+    # sling_deinit retracts it. Never fails the init.
+    proc sling_declare {} {
+        variable sling_sources
+        variable sling_pull_dpoint
+        set from {}
+        foreach s $sling_sources {
+            switch -- $s { stick { lappend from slider } mouse { lappend from mouse }
+                           touch { lappend from touch } }
+        }
+        if { [catch {
+            input_declare sling pointer -stream $sling_pull_dpoint \
+                -encoding text -sep , -fields {dx dy vx vy frac show} \
+                -frame screen -units deg -timestamps host \
+                -config {ess/sling/geometry ess/sling/sources} \
+                -side {release ess/sling/release state ess/sling/state} \
+                -events release \
+                -derived_from [join [lsort -unique $from] ,] \
+                -meta [list origin anchor \
+                           release "vx,vy,dx,dy,frac,source"] \
+                -owner sling
+        } err] } {
+            catch { ess_warning "sling: not declared as an input ($err)" "inputs" }
+        }
+    }
+
     proc sling_publish_geometry {} {
         variable sling_anchor_x; variable sling_anchor_y
         variable sling_reach; variable sling_v_max; variable sling_min_frac
@@ -834,6 +866,7 @@ namespace eval ess {
         sling_publish_geometry
         sling_publish_state idle
         sling_pull_hide
+        catch { sling_declare }
         return
     }
 
