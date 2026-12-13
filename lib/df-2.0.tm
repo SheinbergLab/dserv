@@ -888,7 +888,10 @@ namespace eval df {
         set sep      [expr {[dict exists $d sep] ? [dict get $d sep] : " "}]
         set discrete [expr {[dict exists $d continuous] && ![dict get $d continuous]}]
         set starts   [dl_tcllist $g:obs_start_ms]
-        set ftype    [expr {$encoding eq "int" ? "long" : "float"}]
+        # integer columns for int records, and for the kinds whose values
+        # are integers by definition however they were published (text)
+        set ftype    [expr {$encoding eq "int" ||
+                            [dict get $d kind] in {dir8 buttons} ? "long" : "float"}]
 
         # the samples
         if {$discrete} {

@@ -567,6 +567,43 @@ namespace eval ess {
         return $map
     }
 
+    ########################################################################
+    # Shared chord-group subscriptions. The joystick and button channels can
+    # both bind ONE group (a lever's buttons on the joystick's own group),
+    # so each registers its own script with AddScript and drops only that
+    # one; the match goes when its last user does. dpointSetScript used to
+    # make the second bind replace the first, and either deinit's
+    # dservRemoveMatch silenced the other.
+    ########################################################################
+    variable group_users          ;# group dp (pattern) -> scripts on it
+    array set group_users {}
+
+    proc group_claim { dp script } {
+        variable group_users
+        if { ![info exists group_users($dp)] } {
+            if { [string first * $dp] >= 0 } {
+                dservAddMatch $dp                  ;# glob dev: any box, hot-swap
+            } else {
+                dservAddExactMatch $dp
+            }
+            set group_users($dp) {}
+        }
+        if { $script ni $group_users($dp) } { lappend group_users($dp) $script }
+        dpointAddScript $dp $script
+    }
+
+    proc group_release { dp script } {
+        variable group_users
+        catch { dpointRemoveScript $dp $script }
+        if { ![info exists group_users($dp)] } return
+        set i [lsearch -exact $group_users($dp) $script]
+        if { $i >= 0 } { set group_users($dp) [lreplace $group_users($dp) $i $i] }
+        if { ![llength $group_users($dp)] } {
+            unset group_users($dp)
+            catch { dservRemoveMatch $dp }
+        }
+    }
+
     proc joystick_state_reset {} {
         variable joystick
         variable joystick_maps
@@ -625,8 +662,12 @@ namespace eval ess {
         }
         set opts $args                      ;# flat option dict, pass AS a dict
 
+        # a re-init may change transport: drop the previous one's group
+        # script and input claim
+        if { $joystick(source) eq "box" && $joystick(dp) ne "" } {
+            group_release $joystick(dp) ::ess::joystick_process_group
+        }
         joystick_state_reset
-        # a re-init may change transport: drop the previous one's input claim
         catch { input_retract_owner joystick }
 
         if { [dict exists $opts box] } {
@@ -640,19 +681,16 @@ namespace eval ess {
             set dp $io_class/$dev/state/group/$glabel
             set joystick(source) box
             set joystick(dp) $dp
+            group_claim $dp ::ess::joystick_process_group
             if { [string first * $dev] >= 0 } {
-                dservAddMatch $dp
-                dpointSetScript $dp ::ess::joystick_process_group
                 foreach k [dservKeys] {     ;# initial state from a present box
                     if { [string match $dp $k] } {
                         joystick_process_group $k [dservGet $k]
                         break
                     }
                 }
-            } else {
-                dservAddExactMatch $dp
-                dpointSetScript $dp ::ess::joystick_process_group
-                if { [dservExists $dp] } { joystick_process_group $dp [dservGet $dp] }
+            } elseif { [dservExists $dp] } {
+                joystick_process_group $dp [dservGet $dp]
             }
         } elseif { [dict exists $opts analog] } {
             # an analog stick, decoded from the calibrated slider stream
@@ -746,14 +784,63 @@ namespace eval ess {
 
         # publish so a frontend can show the virtual D-pad
         dservSet ess/joystick_active 1
+        catch { joystick_declare }
+    }
+
+    # Declare the joystick to the input registry (lib/ess_inputs-1.0.tm):
+    # a dir8 on ess/joystick/dir (sector 0-7 clockwise from up, -1
+    # centered), whatever the transport, with the nibble (ess/joystick/value)
+    # and the latched response (ess/joystick/response, an event: reset to -1
+    # at each arm) as side streams. Host-stamped: these are the ESS-level
+    # streams; a box group's own edges are recorded, box-stamped, only by
+    # the rig's `extio record`. The legacy HID transport publishes its raw
+    # rig value and never decodes a sector, and the meta says so.
+    # joystick_deinit retracts it. Never fails the init.
+    proc joystick_declare {} {
+        variable joystick
+        variable joystick_analog
+        set src $joystick(source)
+        set meta [list transport $src \
+                      sectors "0-7 clockwise from up, -1 centered"]
+        set from ""
+        switch -- $src {
+            box {
+                lappend meta value "canonical up=1 down=2 left=4 right=8" \
+                    group $joystick(dp)
+                if { $joystick(map_override) ne "" } {
+                    lappend meta map [join $joystick(map_override) " "]
+                }
+            }
+            analog {
+                lappend meta value "canonical up=1 down=2 left=4 right=8"
+                foreach k {divisions threshold release margin} {
+                    if { [info exists joystick_analog($k)] } {
+                        lappend meta $k $joystick_analog($k)
+                    }
+                }
+                if { $joystick(dp) eq "slider/position" } { set from slider }
+            }
+            default {
+                lappend meta value "raw rig bits; dir is not decoded"
+            }
+        }
+        if { [catch {
+            input_declare joystick dir8 -stream ess/joystick/dir \
+                -encoding text -fields dir -timestamps host \
+                -side {value ess/joystick/value response ess/joystick/response} \
+                -events response -derived_from $from -meta $meta \
+                -owner joystick
+        } err] } {
+            catch { ess_warning "joystick: not declared as an input ($err)" \
+                        "inputs" }
+        }
     }
 
     # Clean up joystick subscriptions
     proc joystick_deinit {} {
 	variable joystick
 	if { $joystick(source) eq "box" && $joystick(dp) ne "" } {
-	    catch { dpointSetScript $joystick(dp) {} }
-	    catch { dservRemoveMatch $joystick(dp) }
+	    group_release $joystick(dp) ::ess::joystick_process_group
 	}
 	if { $joystick(source) eq "analog" && $joystick(dp) ne "" } {
 	    # Remove only OUR handler, and do NOT drop the match: slider/position
@@ -1864,16 +1951,9 @@ namespace eval ess {
 	set buttons(state,$chan) 0
 	dservSet ess/button/$chan 0
 	set buttons(grp,$chan) $gdp
-	set fresh [expr {![info exists button_group_chans($gdp)]}]
 	lappend button_group_chans($gdp) $chan $lab
-	if {$fresh} {
-	    if {[string first * $dev] >= 0} {
-		dservAddMatch $gdp                     ;# glob dev: any present box, hot-swap
-	    } else {
-		dservAddExactMatch $gdp
-	    }
-	    dpointSetScript $gdp ::ess::button_group_dispatch
-	}
+	# one dispatcher per group, shared with a joystick on the same group
+	group_claim $gdp ::ess::button_group_dispatch
 	foreach k [dservKeys] {                        ;# initial level from an already-present box
 	    if {[string match $gdp $k]} { button_group_fan $gdp $k [dservGet $k]; break }
 	}
@@ -2390,6 +2470,38 @@ namespace eval ess {
 
 	# publish active channel list so UI can show virtual buttons
 	button_publish_channels
+
+	# declare the channel to the input registry, saying what drives it
+	set bm [list channel $chan]
+	if {[info exists buttons(grp,$chan)]} {
+	    lappend bm source box_group dpoint $buttons(grp,$chan) \
+		label [lindex [dict get $opts box] 2]
+	} elseif {[info exists buttons(box,$chan)]} {
+	    lappend bm source box_di dpoint $buttons(box,$chan)
+	} elseif {[info exists buttons(joy_source,$chan)]} {
+	    lappend bm source joystick bit $buttons(joy_source,$chan)
+	} elseif {[info exists buttons(pin,$chan)]} {
+	    lappend bm source gpio pin $buttons(pin,$chan)
+	} else {
+	    lappend bm source none
+	}
+	catch { button_declare $chan $bm }
+    }
+
+    # Declare one channel to the input registry (lib/ess_inputs-1.0.tm) as
+    # button_<chan>: a buttons input on ess/button/<chan>, 0/1, host-stamped
+    # (the ESS-level stream every source drives; a box line's own edges are
+    # recorded box-stamped only by `extio record`). meta says what drives
+    # it. button_deinit retracts every channel. Never fails the init.
+    proc button_declare {chan meta} {
+	if {[catch {
+	    input_declare button_$chan buttons -stream ess/button/$chan \
+		-encoding text -fields pressed -timestamps host \
+		-meta $meta -owner buttons
+	} err]} {
+	    catch { ess_warning "button $chan: not declared as an input ($err)" \
+			"inputs" }
+	}
     }
 
     # Publish list of initialized button channels to ess/buttons/channels
@@ -2576,11 +2688,12 @@ namespace eval ess {
 	    catch { button_publish_status $i }
 	    dservSet ess/button/$i 0
 	}
-	# drop the shared group dispatchers (one per bound group pattern)
+	# drop our group dispatchers (one per bound group pattern), leaving a
+	# joystick bound to the same group its script and match
 	foreach gdp [array names button_group_chans] {
-	    catch { dpointSetScript $gdp {} }
-	    catch { dservRemoveMatch $gdp }
+	    group_release $gdp ::ess::button_group_dispatch
 	}
+	catch { input_retract_owner buttons }
 	array unset button_group_chans;  array set button_group_chans {}
 	array unset button_group_maps;   array set button_group_maps {}
 	array unset button_group_warned; array set button_group_warned {}

@@ -368,9 +368,23 @@ slider and the web inputs.
    *recorded* in the params, not unified — unifying changes how `ring`
    behaves); accessors for what motiondir reads privately; dropping
    `mtouch/touchvals`.
-4. **Joystick and buttons.** Declare dir8/buttons with bit maps; switch
-   group handlers to `AddScript`; one vocabulary for transports; record
-   bound routes without requiring `extio record`.
+4. **Joystick and buttons.** *Built 2026-12-13, not yet run on a rig:*
+   `joystick_init` declares `joystick` (dir8 on `ess/joystick/dir`, side
+   streams `value` and `response` (an event), meta: transport, group or
+   analog tuning, nibble convention) for every transport; `button_init`
+   declares `button_<chan>` (buttons on `ess/button/<chan>`, meta: what
+   drives it). So the ESS-level streams reach the file without
+   `extio record`. Chord groups are now shared properly: the joystick and
+   the button dispatcher each `dpointAddScript` their own script and
+   remove only it (`group_claim`/`group_release`), and the match goes
+   with the last user -- before, the second bind replaced the first and
+   either deinit's `dservRemoveMatch` silenced the other. A joystick
+   re-init releases its previous group. df gives `dir8`/`buttons` long
+   columns. *Deferred:* the box group's bit map (`/pins`,
+   `state/label/*`) in the file -- it decodes only the raw extio group,
+   which `extio record` owns; box-stamping the ESS streams; one
+   transport vocabulary; DI-line scripts are still `SetScript`
+   (one channel per line).
 5. **Touch and mouse.** Declared pointers with transform + writer; touch
    joins `input_reset`; one pixel→degree implementation; retire `touch.c`.
 6. **Roam and sling.** Declare as derived pointers; sling gets

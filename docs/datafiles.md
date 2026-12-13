@@ -142,6 +142,19 @@ and `ess/dial/params` (a flat dict of every effective dial option, scales
 included). Side stream `commit` (`ess/dial/commit`, "angle_rad source" at
 the dial's report time); its columns hold the angle — the source is in the
 obs DG's `<ds>ess/dial/commit`.
+**`joystick`** — a `dir8` on `ess/joystick/dir` (sector 0-7 clockwise from
+up, -1 centered), declared by `joystick_init` for every transport, with
+side streams `value` (`ess/joystick/value`: the canonical up=1 down=2
+left=4 right=8 nibble on box and analog, the raw rig value on legacy) and
+`response` (`ess/joystick/response`, an event). The meta names the
+transport and its group or tuning; on the legacy transport `dir` never
+updates, and the meta says so.
+**`button_<chan>`** — one `buttons` input per channel on `ess/button/<chan>`
+(field `pressed`, 0/1), declared by `button_init`, the meta naming what
+drives it (`box_group` + label, `box_di`, `joystick` bit, `gpio` pin, or
+`none`). Both are host-stamped ESS-level streams; a box's own box-stamped
+edges are recorded only by `extio record`. `dir8` and `buttons` columns are
+long.
 
 `add_recorded_streams` then adds, for each declared input `NAME`:
 
