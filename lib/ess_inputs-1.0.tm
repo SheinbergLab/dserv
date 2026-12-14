@@ -232,14 +232,31 @@ namespace eval ess {
         dict unset d owner
         dict set d owners $owners
         dict set inputs_declared $name $d
+        inputs_publish
         return $name
+    }
+
+    # The declarations as they stand, live, for a reader that is not a data
+    # file: ess/inputs/declared, {version 1 inputs {NAME {kind .. stream ..
+    # fields .. config {dp ...} side {role dp ...} ...}}} -- the dicts
+    # input_declare keeps, config as the datapoints to read, not their
+    # values. A live overlay (stim2's mirror, tools/lib/inputlay.tcl)
+    # follows it to know what to subscribe to and how to decode it.
+    # Republished on every declare and retract, so it is never stale.
+    proc inputs_publish {} {
+        variable inputs_declared
+        catch { dservSet ess/inputs/declared \
+                    [dict create version 1 inputs $inputs_declared] }
     }
 
     # Forget one input. A name never declared is not an error: deinits run
     # redundantly (input_reset).
     proc input_retract { name } {
         variable inputs_declared
-        dict unset inputs_declared $name
+        if { [dict exists $inputs_declared $name] } {
+            dict unset inputs_declared $name
+            inputs_publish
+        }
         return
     }
 
@@ -247,6 +264,7 @@ namespace eval ess {
     # when it was the last owner -- what a deinit calls.
     proc input_retract_owner { owner } {
         variable inputs_declared
+        set before $inputs_declared
         dict for { n d } $inputs_declared {
             set owners [dict get $d owners]
             set i [lsearch -exact $owners $owner]
@@ -258,6 +276,7 @@ namespace eval ess {
                 dict unset inputs_declared $n
             }
         }
+        if { $inputs_declared ne $before } { inputs_publish }
         return
     }
 
@@ -266,6 +285,7 @@ namespace eval ess {
     proc inputs_clear {} {
         variable inputs_declared
         set inputs_declared [dict create]
+        inputs_publish
         return
     }
 

@@ -435,6 +435,12 @@ slider and the web inputs.
    stim2 clip (touch there still comes from the clip timing), gauge
    insets, replaylib drawing inputs into exported movies, and a plugin
    hook for drawing inputs in a plugin's own world coordinates.
+   *Live mirror built 2026-12-13* (stim2 `tools/lib/inputlay.tcl`,
+   `docs/mirror.md`): the registry publishes `ess/inputs/declared` on
+   every declare and retract, and the stim2 live mirror follows it and
+   draws each input on its overlay from the description -- screen inputs
+   as discs with trails and event rings, the rest as gauges. Checked
+   against a stand-in dserv; not yet on a rig.
 
 ## 10. Decisions (2026-12-13)
 

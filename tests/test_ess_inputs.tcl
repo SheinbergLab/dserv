@@ -268,6 +268,19 @@ check "touch_deinit: drops only touch's claim" [dict get [::ess::input_declared 
 ::ess::touch_deinit
 check "touch_deinit runs again harmlessly" [dict exists [::ess::input_declared] touch] 1
 
+# ---- ess/inputs/declared: the live declarations ---------------------------
+::ess::inputs_clear
+check "cleared: declared is published empty" [dict get $::store(ess/inputs/declared) inputs] {}
+::ess::input_declare pub_a xy -stream pub/a -owner one
+::ess::input_declare pub_b axis -stream pub/b -owner two
+set dd $::store(ess/inputs/declared)
+check "declared: version and names" [list [dict get $dd version] [lsort [dict keys [dict get $dd inputs]]]] {1 {pub_a pub_b}}
+check "declared: the stream" [dict get $dd inputs pub_a stream] pub/a
+::ess::input_retract_owner one
+check "retract_owner republishes" [dict keys [dict get $::store(ess/inputs/declared) inputs]] pub_b
+::ess::input_retract pub_b
+check "retract republishes" [dict get $::store(ess/inputs/declared) inputs] {}
+
 if {$fails} {
     puts "$fails of $n checks FAILED"
     exit 1
