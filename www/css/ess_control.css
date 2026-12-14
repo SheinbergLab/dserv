@@ -6878,6 +6878,15 @@ select.ess-param-select {
    Deliberately small -- the flip an operator does twenty times an afternoon
    stays inline; this is for provenance, persisting, and the knobs nobody
    tunes against live data. */
+.ess-input-device {
+    margin-left: 6px;
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--ess-text-secondary, var(--ess-text-muted));
+}
+.ess-input-device::before { content: "· "; }
+
 .ess-section-gear {
     background: none;
     border: none;

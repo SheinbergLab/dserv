@@ -281,6 +281,39 @@ check "retract_owner republishes" [dict keys [dict get $::store(ess/inputs/decla
 ::ess::input_retract pub_b
 check "retract republishes" [dict get $::store(ess/inputs/declared) inputs] {}
 
+# ---- input_label: meta device, kept across re-declares --------------------
+::ess::inputs_clear
+::ess::input_label lab_s "linear slider"            ;# before it is declared
+::ess::input_declare lab_s xy -stream lab/s -meta {source extio} -owner slider
+set dd $::store(ess/inputs/declared)
+check "label: set before declare is published" [dict get $dd inputs lab_s meta] {source extio device {linear slider}}
+check "label: input_declared carries it" [dict get [::ess::input_declared lab_s] meta device] {linear slider}
+check "label: returned" [::ess::input_label lab_s] {linear slider}
+::ess::input_declare lab_j dir8 -stream lab/j -meta {device {box switches}} -owner joystick
+check "label: a component's own meta device stands" [dict get [::ess::input_declared lab_j] meta device] {box switches}
+::ess::input_label lab_j "analog stick, 8 sectors"
+check "label: set after declare republishes" [dict get $::store(ess/inputs/declared) inputs lab_j meta device] {analog stick, 8 sectors}
+::ess::input_retract_owner slider
+::ess::input_declare lab_s xy -stream lab/s -owner slider
+check "label: kept across a re-declare" [dict get [::ess::input_declared lab_s] meta device] {linear slider}
+::ess::input_label lab_j ""
+check "label: empty removes it, the component's returns" [dict get [::ess::input_declared lab_j] meta device] {box switches}
+set ::matches {}
+array unset ::store; array set ::store {}
+::ess::input_log_matches f
+check "label: in the file's key" [dict get $::store(ess/inputs/recorded) inputs lab_s meta device] {linear slider}
+# a rig's labels, under a system's
+namespace eval ::settings { proc get {sub key} { if {"$sub $key" eq "inputs labels"} { return $::riglabels }; error "no $sub $key" } }
+set ::riglabels {lab_s {analog stick} lab_j {analog stick, 8 sectors}}
+check "label: the system's wins over the rig's" [::ess::input_label lab_s] {linear slider}
+check "label: the rig's when the system has none" [::ess::input_label lab_j] {analog stick, 8 sectors}
+::ess::inputs_clear
+check "label: cleared with the system" [::ess::input_label lab_s] {analog stick}
+check "label: rig labels normalised" [::ess::input_labels_norm {a { x } b {}}] {a x}
+check "label: rig labels must be pairs" [string match *pairs* [errs { ::ess::input_labels_norm {a b c} }]] 1
+check "label: wants name ?label?" [string match *wants* [errs { ::ess::input_label a b c }]] 1
+rename ::settings::get {}
+
 if {$fails} {
     puts "$fails of $n checks FAILED"
     exit 1

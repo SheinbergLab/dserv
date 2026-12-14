@@ -249,6 +249,26 @@ $s add_method responded {} {
 }
 ```
 
+### Naming the hardware behind an input
+
+The components (`slider_init`, `joystick_init`, `dial_init`, ...) declare
+the inputs they read under fixed names, and those names don't always say
+what the device is: `slider` may be an analog stick or a linear slider,
+and `joystick` is an 8-sector reading. A protocol or variant can say it in
+words, and the GUIs, the stim2 mirror and the trial viewer show it:
+
+```tcl
+$s set_protocol_init_callback {
+    ::ess::init
+    ::ess::slider_init ...
+    ::ess::input_label slider {linear slider}   ;# kept until the system changes
+}
+```
+
+A rig can name its hardware for every system in `local/rig.tcl`
+(`setting inputs labels {slider {analog stick}}`); a system's label wins.
+See `docs/datafiles.md`, "Device labels".
+
 ---
 
 ## Stimulus Data Group (stimdg) Conventions

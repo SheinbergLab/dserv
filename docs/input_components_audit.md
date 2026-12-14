@@ -441,6 +441,13 @@ slider and the web inputs.
    draws each input on its overlay from the description -- screen inputs
    as discs with trails and event rings, the rest as gauges. Checked
    against a stand-in dserv; not yet on a rig.
+   *Device labels, 2026-12-14:* `meta device` on a declaration
+   (`::ess::input_label` from a system, `setting inputs labels` from the
+   rig; `docs/datafiles.md`) names the hardware in words, shown by
+   ess_control's input panels, the mirror's gauges and the viewer's
+   lanes. The mirror also draws a dial's committed bearing on its source's
+   gauge and stops other readings of that source (the joystick's sectors
+   of the same stick) flashing as if they had answered.
 
 ## 10. Decisions (2026-12-13)
 

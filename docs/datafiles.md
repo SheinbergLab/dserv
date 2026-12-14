@@ -127,6 +127,26 @@ by its kind's rule and writes the declarations as the decode key
 An input nothing has published yet is recorded anyway (status `no_value`
 in the key); the open is never refused for it.
 
+**Device labels.** An input's name is what the component calls it (it
+becomes a column name), which does not always say what the hardware is:
+on one rig `slider` is an analog stick, on another a linear slider, and
+`joystick` is the 8-sector reading of whatever answers it. A declaration's
+`meta device` says it in words, and the GUIs, the stim2 mirror and the
+trial viewer show it beside or instead of the name. It comes from, first
+to last:
+
+- the loaded system: `::ess::input_label NAME LABEL` in a protocol's init
+  callback or a variant's `_init` (`::ess::input_label slider {linear
+  slider}`). It is kept across re-declares of that name and goes with the
+  system; an empty label removes it, and with no label the call returns
+  the one in force;
+- the rig, once for every system, in `local/rig.tcl`:
+  `setting inputs labels {slider {analog stick} joystick {stick, 8 sectors}}`;
+- a `-meta device` the component itself declared.
+
+It is in `ess/inputs/declared` live and in `ess/inputs/recorded`, so a file
+keeps the label it was recorded under (the `input_NAME` column's `meta`).
+
 Declared so far: **`slider`** — the calibrated stick, pot or trackpad
 (`slider/position`), declared by every component that reads it
 (`slider_init`, the dial's stick sources, the analog joystick, roam's

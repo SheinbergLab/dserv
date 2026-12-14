@@ -59,6 +59,9 @@ const InputView = {
       this.inputs.push({
         name: m[1], base, d, kind: d.kind, frame: d.frame || '', units: d.units || '',
         meta: d.meta || {}, fields, side,
+        // what the device is, in words (meta device: ::ess::input_label or
+        // the rig's `inputs labels` setting), else the input's name
+        label: (d.meta && typeof d.meta.device === 'string' && d.meta.device.trim()) || m[1],
         color: this.COLORS[this.inputs.length % this.COLORS.length]
       });
     }
@@ -74,6 +77,14 @@ const InputView = {
       try { return JSON.parse(s); } catch (e) { /* next row */ }
     }
     return null;
+  },
+
+  // s cut to fit w pixels in ctx's font, with an ellipsis when cut
+  _fit(ctx, s, w) {
+    if (w <= 0 || ctx.measureText(s).width <= w) return s;
+    let t = s;
+    while (t.length > 1 && ctx.measureText(t + '…').width > w) t = t.slice(0, -1);
+    return t + '…';
   },
 
   has() { return this.inputs.length > 0; },
@@ -242,10 +253,16 @@ const InputView = {
       this._drawEvents(ctx, r, ly, lh, toX, tMin, tMax);
       ctx.restore();
       ctx.strokeStyle = '#2a3654'; ctx.lineWidth = 1; ctx.strokeRect(x, ly, w, lh);
-      // the name, in the left margin
+      // the device's label, in the left margin; a tall lane also gives
+      // the input's name under it when the two differ
       ctx.fillStyle = r.inp.color; ctx.font = '9px "JetBrains Mono"';
       ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
-      ctx.fillText(r.inp.name.length > 8 ? r.inp.name.slice(0, 8) : r.inp.name, x - 5, ly + lh / 2);
+      const two = r.inp.label !== r.inp.name && lh >= 30;
+      ctx.fillText(this._fit(ctx, r.inp.label, x - 8), x - 5, ly + lh / 2 - (two ? 5 : 0));
+      if (two) {
+        ctx.fillStyle = '#6b7280';
+        ctx.fillText(this._fit(ctx, r.inp.name, x - 8), x - 5, ly + lh / 2 + 6);
+      }
       ly += lh + this.LANE.gap;
     }
     // the playhead through all of them
@@ -444,8 +461,8 @@ const InputView = {
     ctx.font = '10px "JetBrains Mono"'; ctx.textBaseline = 'bottom'; ctx.textAlign = 'left';
     let tx = px;
     for (const { r } of pl.items) {
-      ctx.fillStyle = r.inp.color; ctx.fillText(r.inp.name, tx, py - 3);
-      tx += ctx.measureText(r.inp.name).width + 10;
+      ctx.fillStyle = r.inp.color; ctx.fillText(r.inp.label, tx, py - 3);
+      tx += ctx.measureText(r.inp.label).width + 10;
     }
     // the scale, under it
     ctx.fillStyle = '#5a6b85'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';

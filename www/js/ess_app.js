@@ -100,6 +100,7 @@ async function init() {
         initDialControls();
         initSlingControls();
         initSliderControls();
+        initInputLabels();
 	initProjectSelector();
         initOpenEphysStatus();
         initStimStatus();
@@ -170,6 +171,7 @@ function requestInitialData() {
           ess/buttons/channels ess/slider_active slider/settings
           settings/slider/source/source slider/virtual_enabled
           ess/joystick_active ess/joystick/dir ess/joystick/response
+          ess/inputs/declared
           ess/dial_active ess/dial/geometry ess/dial/sources
           ess/dial/source_origin ess/dial/bound ess/dial/pointer
           ess/sling_active ess/sling/geometry ess/sling/sources
@@ -340,6 +342,74 @@ function initSliderControls() {
         sliderControls = new SliderControls(dpManager);
         log('Slider Controls initialized', 'info');
     }
+}
+
+/**
+ * The device behind each input panel, in words: a declaration's meta device
+ * in ess/inputs/declared (::ess::input_label from the system, or the rig's
+ * `setting inputs labels {...}`), shown beside the panel's title. The
+ * panel's own title stays the component's name.
+ */
+function initInputLabels() {
+    // a Tcl list: words, {braced} (nested), "quoted", backslashes
+    const tclList = (s) => {
+        const out = [];
+        let i = 0;
+        s = String(s ?? '');
+        while (i < s.length) {
+            while (i < s.length && /\s/.test(s[i])) i++;
+            if (i >= s.length) break;
+            let w = '';
+            if (s[i] === '{') {
+                let depth = 1, j = ++i;
+                while (i < s.length && depth > 0) {
+                    if (s[i] === '\\') i++;
+                    else if (s[i] === '{') depth++;
+                    else if (s[i] === '}') depth--;
+                    i++;
+                }
+                w = s.slice(j, i - 1);
+            } else if (s[i] === '"') {
+                i++;
+                while (i < s.length && s[i] !== '"') {
+                    if (s[i] === '\\' && i + 1 < s.length) i++;
+                    w += s[i++];
+                }
+                i++;
+            } else {
+                while (i < s.length && !/\s/.test(s[i])) {
+                    if (s[i] === '\\' && i + 1 < s.length) i++;
+                    w += s[i++];
+                }
+            }
+            out.push(w);
+        }
+        return out;
+    };
+    const tclDict = (s) => {
+        const l = tclList(s), o = {};
+        for (let k = 0; k + 1 < l.length; k += 2) o[l[k]] = l[k + 1];
+        return o;
+    };
+    const show = (labels) => {
+        document.querySelectorAll('.ess-input-device[data-input]').forEach(el => {
+            const label = labels[el.dataset.input] || '';
+            el.textContent = label;
+            el.title = label ? `the ${el.dataset.input} input is: ${label}` : '';
+            el.hidden = !label;
+        });
+    };
+    dpManager?.subscribe('ess/inputs/declared', (data) => {
+        const labels = {};
+        try {
+            const inputs = tclDict(tclDict(data?.value ?? data?.data ?? '').inputs ?? '');
+            for (const [name, d] of Object.entries(inputs)) {
+                const device = tclDict(tclDict(d).meta ?? '').device;
+                if (device && device.trim()) labels[name] = device.trim();
+            }
+        } catch (e) { /* a malformed value shows no labels */ }
+        show(labels);
+    });
 }
 
 /**

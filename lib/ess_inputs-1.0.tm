@@ -56,6 +56,11 @@ namespace eval ess {
     variable inputs_declared
     if { ![info exists inputs_declared] } { set inputs_declared [dict create] }
 
+    # name -> device label set by the loaded system (input_label); cleared
+    # with the system by inputs_clear
+    variable input_labels
+    if { ![info exists input_labels] } { set input_labels [dict create] }
+
     variable input_kinds {xy axis pointer dir8 buttons}
 
     # per-kind defaults: fields, encoding, frame, continuous
@@ -107,7 +112,9 @@ namespace eval ess {
     #                     (touch, mouse): no value at open is normal, so it
     #                     is not warned about (default 0)
     #   -meta dict        static description, flat: key -> value (labels,
-    #                     a bit map, the sector convention, a map's gain)
+    #                     a bit map, the sector convention, a map's gain).
+    #                     meta device is the hardware in words; input_label
+    #                     sets it from outside the component (below)
     #   -derived_from n   the declared input this one is computed from
     #                     (a dial cursor from a stick)
     #   -owner o          who declared it: slider, dial, joystick, buttons,
@@ -243,10 +250,97 @@ namespace eval ess {
     # values. A live overlay (stim2's mirror, tools/lib/inputlay.tcl)
     # follows it to know what to subscribe to and how to decode it.
     # Republished on every declare and retract, so it is never stale.
-    proc inputs_publish {} {
-        variable inputs_declared
+    proc inputs_publish { args } {
         catch { dservSet ess/inputs/declared \
-                    [dict create version 1 inputs $inputs_declared] }
+                    [dict create version 1 inputs [inputs_labeled]] }
+    }
+
+    ########################################################################
+    # ::ess::input_label name ?label?
+    #
+    # What the device behind an input IS, in words, for the people looking
+    # at it: the slider might be "analog stick" on one rig and "linear
+    # slider" on another, and the joystick "analog stick, 8 sectors". The
+    # name stays what the component calls it (it is a column name); the
+    # label goes into the declaration as meta device, which the GUIs, the
+    # mirror's overlay and the viewer show beside or instead of the name.
+    #
+    # Set from a protocol's init callback or a variant's _init: a label is
+    # kept for the name across re-declares (the dial rebuilt on a mode
+    # change, a re-init) and goes with the system (inputs_clear). The name
+    # need not be declared yet. An empty label removes it. With no label,
+    # returns the one in force.
+    #
+    # Below that, a rig can name its hardware once for every system, in
+    # local/rig.tcl:  setting inputs labels {slider "linear slider"}
+    # A system's label wins over the rig's; a -meta device the component
+    # declared is the last resort.
+    ########################################################################
+    proc input_label { name args } {
+        variable input_labels
+        if { [llength $args] > 1 } {
+            error "::ess::input_label: wants name ?label?"
+        }
+        if { ![llength $args] } { return [input_label_of $name] }
+        set label [string trim [lindex $args 0]]
+        if { $label eq "" } {
+            dict unset input_labels $name
+        } else {
+            dict set input_labels $name $label
+        }
+        inputs_publish
+        return $label
+    }
+
+    # the label in force for a name: the system's, then the rig's, else ""
+    proc input_label_of { name } {
+        variable input_labels
+        if { [dict exists $input_labels $name] } {
+            return [dict get $input_labels $name]
+        }
+        if { [llength [info commands ::settings::get]] &&
+             ![catch { ::settings::get inputs labels } rig] &&
+             ![catch { dict exists $rig $name } has] && $has } {
+            return [dict get $rig $name]
+        }
+        return ""
+    }
+
+    # the declarations with each label in force as meta device
+    proc inputs_labeled {} {
+        variable inputs_declared
+        set out $inputs_declared
+        dict for { n d } $inputs_declared {
+            set label [input_label_of $n]
+            if { $label ne "" } {
+                dict set out $n meta [dict replace [dict get $d meta] device $label]
+            }
+        }
+        return $out
+    }
+
+    # the rig's labels: a flat dict of input name -> label
+    proc input_labels_norm { v } {
+        if { [catch { dict size $v }] } {
+            error "inputs labels: want a flat list of name label pairs"
+        }
+        set out [dict create]
+        dict for { n l } $v {
+            if { [string trim $l] ne "" } { dict set out $n [string trim $l] }
+        }
+        return $out
+    }
+    if { ![catch { package require settings }] &&
+         [llength [info commands ::settings::declare]] } {
+        catch {
+            settings::declare inputs labels -default "" \
+                -validate ::ess::input_labels_norm \
+                -doc "what each input's device is, in words, as name label\
+                      pairs (slider {linear slider}); shown by the GUIs, the\
+                      mirror and the viewer. A system's ::ess::input_label\
+                      wins over it." \
+                -apply {::ess::inputs_publish}
+        }
     }
 
     # Forget one input. A name never declared is not an error: deinits run
@@ -284,17 +378,20 @@ namespace eval ess {
     # so a protocol's own declarations do not outlive its system either.
     proc inputs_clear {} {
         variable inputs_declared
+        variable input_labels
         set inputs_declared [dict create]
+        set input_labels [dict create]
         inputs_publish
         return
     }
 
-    # The declarations: one (its dict) or all (name -> dict).
+    # The declarations: one (its dict) or all (name -> dict), with the
+    # labels in force as meta device.
     proc input_declared { {name ""} } {
-        variable inputs_declared
-        if { $name eq "" } { return $inputs_declared }
-        if { ![dict exists $inputs_declared $name] } { return "" }
-        return [dict get $inputs_declared $name]
+        set all [inputs_labeled]
+        if { $name eq "" } { return $all }
+        if { ![dict exists $all $name] } { return "" }
+        return [dict get $all $name]
     }
 
     ########################################################################
@@ -318,11 +415,10 @@ namespace eval ess {
     #                   missing_config {dp ...}} ... }
     ########################################################################
     proc input_log_matches { filename } {
-        variable inputs_declared
         set reemit {}
         set out [dict create]
         set matched {}
-        dict for { name d } $inputs_declared {
+        dict for { name d } [inputs_labeled] {
             set dp [dict get $d stream]
             set obs [dict get $d continuous]
             if { $dp ni $matched } {
