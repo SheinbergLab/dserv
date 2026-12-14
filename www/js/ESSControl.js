@@ -4286,18 +4286,24 @@ class ESSControl {
     // SECTION 7: HELPERS
     // =========================================================================
     
+    // Fire-and-forget, but still requestId-matched (evalAsync). A bare
+    // {cmd:'eval'} with no requestId gets a reply all the same, and
+    // ws_manager hands any unmatched reply to the OLDEST pending sendRaw --
+    // so the config manager's Save (config_update, then a fire-and-forget
+    // config_publish_all, then config_detail_json to re-read) got the
+    // publish's empty reply as the config: "Unexpected end of JSON input"
+    // after a save that had worked (2026-12-14).
     sendCommand(cmd) {
         if (this.dpManager.connection.ws && this.dpManager.connection.connected) {
-            const message = { cmd: 'eval', script: cmd };
-            this.dpManager.connection.ws.send(JSON.stringify(message));
+            this.dpManager.connection.evalAsync(cmd)
+                .catch(e => console.warn(`[ESS] ${cmd.slice(0, 60)}: ${e.message}`));
         }
     }
-    
+
     sendConfigCommand(cmd) {
         if (this.dpManager.connection.ws && this.dpManager.connection.connected) {
-            const script = `send configs {${cmd}}`;
-            const message = { cmd: 'eval', script: script };
-            this.dpManager.connection.ws.send(JSON.stringify(message));
+            this.dpManager.connection.evalAsync(`send configs {${cmd}}`)
+                .catch(e => console.warn(`[configs] ${cmd.slice(0, 60)}: ${e.message}`));
         }
     }
     
@@ -4317,7 +4323,9 @@ class ESSControl {
         if (!this.dpManager.connection.ws || !this.dpManager.connection.connected) {
             throw new Error('Not connected');
         }
-        return this._sendResult(await this.dpManager.connection.sendRaw(`send configs {${cmd}}`));
+        // requestId-matched, so no other reply can stand in for this one
+        // (see sendCommand); evalAsync rejects on !TCL_ERROR itself
+        return this._sendResult(await this.dpManager.connection.evalAsync(`send configs {${cmd}}`));
     }
     
     async sendEssCommandAsync(cmd) {
