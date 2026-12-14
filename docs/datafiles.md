@@ -181,6 +181,22 @@ degrees from the anchor), declared by `sling_init`, with
 `release` (an event, `"vx,vy,dx,dy,frac,source"`) and `state` (the state
 word). Before this the framework recorded none of the sling.
 
+**In dg_viewer** (`www/js/input_view.js`) these columns are drawn without
+a render server or a plugin, from the descriptor alone. Each input gets a
+lane under the eye trace (or under the event strip) on the trial's time
+axis: 2-D and 1-D values as sample-and-hold traces, a `dir8` as direction
+segments, `buttons` as bars, event side streams as ticks, 0/1 states as
+shading, other states as labels where they change. When nothing else
+claims the world panel (no plugin, no stim2 clip), the 2-D inputs (`xy`,
+`pointer`) are drawn there in their own planes: screen inputs in degrees
+share one screen (touch pixels join it when the descriptor carries
+`ess/screen_w|h|halfx|halfy`); anything else gets its own plane, the stick
+inside its `full_scale` circle. Each shows its path over the trial, its
+position at the playhead and its events where they happened. A field
+named `show` hides the samples where it is 0; one named `type` (0 press,
+1 drag, 2 release) breaks a gesture's path between strokes. The
+**inputs** switch in the controls bar turns both off.
+
 `add_recorded_streams` then adds, for each declared input `NAME`:
 
 | column | each row |

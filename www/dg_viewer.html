@@ -352,6 +352,7 @@
 
 <script src="js/dg_reader.js"></script>
 <script src="js/stim2_view.js"></script>
+<script src="js/input_view.js"></script>
 <script src="js/ws_manager.js"></script>
 <script src="js/session_browser.js"></script>
 <script>
@@ -628,6 +629,7 @@ const App = {
       const sys = getScalar(this.dg, 'system', 0);
       if (sys) await this.loadPlugin(sys);
       await Stim2View.init(this);
+      InputView.init(this);
       this.buildTrialView();
       this.switchView('trial');
     } else {
@@ -1036,7 +1038,7 @@ const App = {
     // Setup canvases
     this.cT = document.getElementById('cvsTrace');
     this.xT = this.cT.getContext('2d');
-    if (this.plugin) {
+    if (this.plugin || InputView.has2D()) {
       this.cW = document.getElementById('cvsWorld');
       this.xW = this.cW.getContext('2d');
     }
@@ -1121,6 +1123,18 @@ const App = {
       }
     }
     Stim2View.controls(document.getElementById('pluginControls'));
+    if (InputView.has()) {
+      const pc = document.getElementById('pluginControls');
+      const label = document.createElement('label');
+      label.className = 'bt';
+      label.title = 'the declared inputs: lanes under the trace, and a 2-D map when there is no other world view';
+      const input = document.createElement('input');
+      input.type = 'checkbox'; input.id = 'chkInputs'; input.checked = InputView.enabled;
+      input.addEventListener('change', () => { InputView.enabled = input.checked; this.applyWorldMode(); });
+      label.appendChild(input);
+      label.appendChild(document.createTextNode(' inputs'));
+      pc.appendChild(label);
+    }
 
     this.initResize();
     this.resizeCvs();
@@ -1146,7 +1160,9 @@ const App = {
   // the world panel: the stim2 clip when that is on, else the plugin's canvas
   applyWorldMode(resize = true) {
     const s2 = Stim2View.active();
-    const world = !!(this.plugin || s2);
+    // the inputs' 2-D map, when nothing else claims the world panel
+    this.inputMap = !this.plugin && !s2 && InputView.enabled && InputView.has2D();
+    const world = !!(this.plugin || s2 || this.inputMap);
     document.getElementById('worldPanel').style.display = world ? 'block' : 'none';
     // No eye traces: the world view takes the area, the trace panel becomes
     // an event strip under it.  With no world view there is nothing to give
@@ -1154,10 +1170,15 @@ const App = {
     const pa = document.querySelector('.plot-area');
     pa.classList.toggle('strip', !this.hasEye && world);
     pa.classList.toggle('spk', !!this.hasSpikes);
+    // the event strip under the world view grows by the input lanes
+    const lanes = InputView.lanesHeight();
+    document.getElementById('tracePanel').style.flexBasis =
+      (!this.hasEye && world && lanes) ? `${(this.hasSpikes ? 220 : 64) + lanes}px` : '';
     for (const id of ['chkMask', 'chkEvents'])        // eye-only options
       document.getElementById(id).parentElement.style.display = this.hasEye ? '' : 'none';
     Stim2View.applyMode();
-    if (!s2) document.getElementById('worldLabel').textContent = this.plugin ? (this.plugin.name || '') : '';
+    if (!s2) document.getElementById('worldLabel').textContent =
+      this.plugin ? (this.plugin.name || '') : this.inputMap ? 'inputs' : '';
     if (resize) this.resizeCvs();
   },
 
@@ -1292,6 +1313,15 @@ const App = {
       td.tStart = 0; td.dur = td.tEnd = Math.max((off - on) / 1000, 1);
     }
 
+    // The declared inputs (js/input_view.js).  A trial timed without eye
+    // data (from stimon/stimoff, from 0) is stretched to its last input
+    // sample, so a response after stimoff is still on the axis.
+    td.inputs = InputView.trial(i);
+    if ((!td.eyeT || td.eyeT.length < 2) && td.tStart === 0) {
+      const lt = InputView.lastT(td.inputs);
+      if (lt > td.dur) td.dur = td.tEnd = lt + 0.1;
+    }
+
     // Standard timing fields
     const stimon =Number(getScalar(dg, 'stimon', i) ?? getScalar(dg, 'stim_on', i)) || 0;
     const stimoff = Number(getScalar(dg, 'stimoff', i) ?? getScalar(dg, 'stim_off', i)) || 0;
@@ -1399,6 +1429,10 @@ const App = {
       const popts = Object.assign({}, this.plugin._opts || {}, { _maskBlinks: this.maskBlinks });
       this.plugin.render(this.xW, this.cW, this.td, this.pt, this.dpr, popts);
     }
+    if (this.inputMap && this.xW && this.td) {
+      InputView.drawMap(this.xW, this.cW.width / this.dpr, this.cW.height / this.dpr,
+                        this.td.tStart + this.pt, this.td.inputs);
+    }
     if (Stim2View.active()) {
       if (!this.playing) Stim2View.seek(this.pt);
       Stim2View.draw();
@@ -1427,7 +1461,9 @@ const App = {
     // Carve off the bottom of pH for the spike strip when spike data exists.
     const showSpk = this.hasSpikes && td.spikeT && td.spikeT.length > 0;
     const spkStripH = showSpk ? Math.max(90, Math.min(180, Math.round(pH * 0.30))) : 0;
-    const eyeH = pH - spkStripH - (showSpk ? 6 : 0);   // 6 px gap above spike strip
+    // and the input lanes under that
+    const inpH = Math.min(InputView.lanesHeight(), Math.round(pH * 0.45));
+    const eyeH = pH - spkStripH - (showSpk ? 6 : 0) - (inpH ? inpH + 6 : 0);   // 6 px gaps
     const tMin = td.tStart + this.vMin * td.dur, tMax = td.tStart + this.vMax * td.dur;
     const R = this.R, yMin = -R, yMax = R;
     const toX = t => m.l + ((t - tMin) / (tMax - tMin)) * pW;
@@ -1551,6 +1587,10 @@ const App = {
     // Spike raster + population rate strip, if available.
     if (showSpk) {
       this._renderSpikeStrip(ctx, m, pW, eyeH, spkStripH, tMin, tMax, td);
+    }
+    if (inpH) {
+      const ly = m.t + eyeH + 6 + (showSpk ? spkStripH + 6 : 0);
+      InputView.drawLanes(ctx, m.l, ly, pW, inpH, tMin, tMax, td.tStart + this.pt, td.inputs);
     }
     document.getElementById('timeDisplay').textContent = this.pt.toFixed(3) + ' s';
 
@@ -1733,7 +1773,9 @@ const App = {
     const tMin = td.tStart, tMax = td.tStart + (td.dur > 0 ? td.dur : 1);
     const toX = t => m.l + ((t - tMin) / (tMax - tMin)) * pW;
     const showSpk = this.hasSpikes && td.spikeT && td.spikeT.length > 0;
-    const bandH = showSpk ? 34 : pH;
+    const inpH = InputView.lanesHeight();
+    const bandH = (showSpk || inpH) ? Math.max(16, Math.min(34, pH - inpH - 6)) : pH;
+    const laneH = inpH ? Math.min(inpH, pH - bandH - 6) : 0;
 
     // The band: background, the observation period, the time grid
     ctx.fillStyle = '#151c2a'; ctx.fillRect(m.l, m.t, pW, bandH);
@@ -1763,7 +1805,9 @@ const App = {
     }
     ctx.strokeStyle = '#2a3654'; ctx.lineWidth = 1; ctx.strokeRect(m.l, m.t, pW, bandH);
 
-    if (showSpk) this._renderSpikeStrip(ctx, m, pW, bandH, pH - bandH - 6, tMin, tMax, td);
+    if (laneH > 0) InputView.drawLanes(ctx, m.l, m.t + bandH + 6, pW, laneH, tMin, tMax, NaN, td.inputs);
+    const spkTop = bandH + (laneH > 0 ? laneH + 6 : 0);
+    if (showSpk) this._renderSpikeStrip(ctx, m, pW, spkTop, pH - spkTop - 6, tMin, tMax, td);
 
     if (msg) {
       ctx.fillStyle = '#5a6b85'; ctx.font = '13px "JetBrains Mono"'; ctx.textAlign = 'center';

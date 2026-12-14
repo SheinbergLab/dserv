@@ -425,6 +425,16 @@ slider and the web inputs.
    `ess/dial/pointer`.
 7. **Consumers.** replaylib emits `inputs` in the clip timing; dg_viewer
    draws per kind (gauge insets, screen-space ghosts, trace lane).
+   *Viewer part built 2026-12-13* (`www/js/input_view.js`, described in
+   `docs/datafiles.md`): a lane per input under the eye trace or event
+   strip, and a 2-D map of the xy/pointer inputs in the world panel when
+   there is no plugin and no stim2 clip -- so motiondir, forage, sling
+   and colormatch get a world view from their inputs alone. Checked in
+   tools/viewtest on the step 3-6 desk recordings (and one with synthetic
+   eye data); not yet against a rig session. *Deferred:* ghosts over the
+   stim2 clip (touch there still comes from the clip timing), gauge
+   insets, replaylib drawing inputs into exported movies, and a plugin
+   hook for drawing inputs in a plugin's own world coordinates.
 
 ## 10. Decisions (2026-12-13)
 
