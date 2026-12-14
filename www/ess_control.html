@@ -1478,9 +1478,12 @@
                  this.updateInteractivity();
              });
 
-             // Live position readout from the slider pipeline
-             this.dpManager?.subscribe('ess/slider_pos', (data) => {
-                 const parts = (data.value || '').toString().trim().split(/\s+/);
+             // Live position readout from the slider pipeline: the float
+             // pair itself (an array here, or one number for a 1-D slider)
+             this.dpManager?.subscribe('slider/position', (data) => {
+                 const v = data.value;
+                 const parts = Array.isArray(v) ? v
+                     : (v ?? '').toString().trim().split(/\s+/);
                  if (parts.length >= 1) {
                      const x = parseFloat(parts[0]);
                      if (!isNaN(x)) {

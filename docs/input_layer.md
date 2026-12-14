@@ -140,8 +140,10 @@ The slider subprocess already publishes `slider/position`. It gains:
   not trackpad-specific. See "Slider layer" below.
 
 `slider/position` remains a continuous stream (consumers subscribe as today).
-The `ess/slider_pos` republish used by the remote stim2 host is preserved
-unchanged.
+The `ess/slider_pos` republish used by the remote stim2 host was preserved
+unchanged. (Retired 2026-12-14: stim2's stimess 1.2 decodes numeric
+datapoints, so stim scripts and `ess_control.html` read `slider/position`
+itself.)
 
 ## Device classification and auto-configuration
 

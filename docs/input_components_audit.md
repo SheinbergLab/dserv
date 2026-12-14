@@ -259,7 +259,7 @@ retire these only after the readers move.
 
 | Datapoint | Readers |
 |---|---|
-| `ess/slider_pos` (text) | `www/ess_control.html:1482`; `S:planko/steer/steer_stim.tcl:104,452`; `S:joystick/motiondir/motiondir_stim.tcl:52,88`, `motiondir.tcl:1130,1319`, `motiondir_extract.tcl:193` |
+| `ess/slider_pos` (text) | *Retired 2026-12-14.* Its readers (`www/ess_control.html`, planko/steer and motiondir stims, motiondir's viz) moved to `slider/position` once stimess 1.2 could decode it; `motiondir_extract.tcl` still reads it from older files. |
 | `slider/position` (binary) | T (joystick analog), D, roam, sling; `S:joystick/motiondir/motiondir.tcl:494`; `S:planko/planko_extract.tcl:418-422` |
 | `slider/full_scale` | see §3 table |
 | `ess/dial/pointer` | all dial stims (`stim::bind ... {x y show band}`: motiondir, targets, forage, ricochet, chain, mp_pulsed, motionpatch); `www/ess_control.html:941-992`; `www/js/ess_app.js:173`; `motiondir.tcl:1005,1129`; `motiondir_extract.tcl:120`; roam writes it |

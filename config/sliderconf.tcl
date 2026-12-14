@@ -34,7 +34,10 @@
 #   slider/raw       - raw [x y] as binary uint16 pair (DSERV_SHORT), in
 #                      ADC counts; only emitted by the hardware path since
 #                      the virtual path has no raw to report.
-#   ess/slider_pos   - "x y" string for visualization/monitoring.
+#   (ess/slider_pos, an "x y" text copy of every sample, is retired: stim2
+#   scripts bind slider/position itself since stimess 1.2, and the GUI
+#   reads it too. The copy doubled the bus traffic and, once a stim bound
+#   it, the data file's stick samples.)
 #   slider/settings  - current settings dict for UI introspection.
 #
 # Conventions:
@@ -932,8 +935,6 @@ namespace eval slider {
         if { $ts <= 0 } { set ts [now] }
         set posvals [binary format ff $x $y]
         dservSetData slider/position $ts 2 $posvals ;# 2 = DSERV_FLOAT
-
-        dservSet ess/slider_pos "$x $y"
     }
 
     # Publish slider/active engagement signal (0 or 1). Debounced so a
