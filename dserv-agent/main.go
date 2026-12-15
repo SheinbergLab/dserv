@@ -36,6 +36,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -371,6 +372,9 @@ type Agent struct {
 	rebootMu  sync.Mutex
 	rebootWhy string
 	rebootAt  time.Time
+
+	// One Update all batch at a time (see updateall.go).
+	updateAllBusy atomic.Bool
 }
 
 // WebSocket types
@@ -1652,7 +1656,7 @@ func (a *Agent) isSelfComponent(comp Component) bool {
 // Nothing here waits: by design this function's caller is about to be killed.
 // The client sees the socket drop and reconnects to the new build, which is
 // also how the panel's own restart button already behaves.
-func (a *Agent) selfUpdate(comp Component, downloadURL, version string) {
+func (a *Agent) selfUpdate(comp Component, downloadURL, version string) error {
 	unit := strings.TrimSuffix(detectSelfService(), ".service")
 
 	// Fetch and install entirely inside the transient unit, into a directory it
@@ -1685,9 +1689,9 @@ systemctl restart %s`,
 		if msg == "" {
 			msg = err.Error()
 		}
-		a.broadcast(WSResponse{Type: "install_error",
-			Error: "Could not hand off self-update to systemd: " + msg})
-		return
+		err := fmt.Errorf("Could not hand off self-update to systemd: %s", msg)
+		a.broadcast(WSResponse{Type: "install_error", Error: err.Error()})
+		return err
 	}
 
 	log.Printf("self-update to %s handed off to %s-selfupdate.service", version, unit)
@@ -1696,6 +1700,7 @@ systemctl restart %s`,
 		"version": version,
 		"unit":    unit,
 	}})
+	return nil
 }
 
 // shellQuote makes a value safe inside the single-quoted `sh -c` string we
@@ -2215,13 +2220,7 @@ func (a *Agent) installComponent(comp Component, assetName string, stopServices 
 		return
 	}
 
-	var downloadURL string
-	for _, asset := range release.Assets {
-		if asset.Name == assetName {
-			downloadURL = asset.DownloadURL
-			break
-		}
-	}
+	downloadURL := assetURL(release, assetName)
 	if downloadURL == "" {
 		a.broadcast(WSResponse{Type: "install_error", Error: "Asset not found: " + assetName})
 		return
@@ -2252,24 +2251,12 @@ func (a *Agent) installComponent(comp Component, assetName string, stopServices 
 
 	a.broadcast(WSResponse{Type: "install_progress", Data: map[string]string{"stage": "downloading", "version": release.TagName}})
 
-	// Download
-	os.MkdirAll(a.cfg.UploadDir, 0755)
-	localPath := filepath.Join(a.cfg.UploadDir, assetName)
-
-	resp, err := a.http.Get(downloadURL)
+	localPath, err := a.downloadAsset(release, assetName)
 	if err != nil {
-		a.broadcast(WSResponse{Type: "install_error", Error: "Download failed: " + err.Error()})
+		a.broadcast(WSResponse{Type: "install_error", Error: err.Error()})
 		return
 	}
-	defer resp.Body.Close()
-
-	out, err := os.Create(localPath)
-	if err != nil {
-		a.broadcast(WSResponse{Type: "install_error", Error: "Create file failed: " + err.Error()})
-		return
-	}
-	io.Copy(out, resp.Body)
-	out.Close()
+	defer os.Remove(localPath)
 
 	// Stop services if requested.
 	//
@@ -2291,6 +2278,77 @@ func (a *Agent) installComponent(comp Component, assetName string, stopServices 
 	// Install
 	a.broadcast(WSResponse{Type: "install_progress", Data: map[string]string{"stage": "installing"}})
 
+	if err := a.installDownloaded(comp, release, assetName, localPath); err != nil {
+		a.broadcast(WSResponse{Type: "install_error", Error: err.Error()})
+		return
+	}
+
+	// Restart exactly what we stopped, and confirm it came back. A package's
+	// own maintainer scripts may have started it already, in which case start
+	// is a no-op -- what matters is the is-active check, not who did it.
+	if len(started) > 0 {
+		a.broadcast(WSResponse{Type: "install_progress", Data: map[string]string{"stage": "starting"}})
+		if failed := restartStopped(started); len(failed) > 0 {
+			// The package IS installed; saying so while naming what did not
+			// come back beats a green tick over a dark display.
+			a.broadcast(WSResponse{Type: "install_error",
+				Error: comp.ID + " installed, but did not restart: " +
+					strings.Join(failed, ", ") + " (journalctl -u " + failed[0] + ")"})
+			return
+		}
+	}
+
+	a.broadcast(WSResponse{Type: "install_complete", Success: true, Data: map[string]string{"component": comp.ID, "version": release.TagName}})
+}
+
+// assetURL returns the download URL of the named asset in a release, or ""
+// when the release has no such asset.
+func assetURL(release *ReleaseInfo, assetName string) string {
+	for _, asset := range release.Assets {
+		if asset.Name == assetName {
+			return asset.DownloadURL
+		}
+	}
+	return ""
+}
+
+// downloadAsset fetches one release asset into UploadDir and returns its path.
+// The caller removes the file when done with it.
+func (a *Agent) downloadAsset(release *ReleaseInfo, assetName string) (string, error) {
+	downloadURL := assetURL(release, assetName)
+	if downloadURL == "" {
+		return "", fmt.Errorf("Asset not found: %s", assetName)
+	}
+
+	os.MkdirAll(a.cfg.UploadDir, 0755)
+	localPath := filepath.Join(a.cfg.UploadDir, assetName)
+
+	resp, err := a.http.Get(downloadURL)
+	if err != nil {
+		return "", fmt.Errorf("Download failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Download failed: %s returned %s", assetName, resp.Status)
+	}
+
+	out, err := os.Create(localPath)
+	if err != nil {
+		return "", fmt.Errorf("Create file failed: %v", err)
+	}
+	_, err = io.Copy(out, resp.Body)
+	out.Close()
+	if err != nil {
+		os.Remove(localPath)
+		return "", fmt.Errorf("Download failed: %v", err)
+	}
+	return localPath, nil
+}
+
+// installDownloaded installs an already-downloaded asset and runs the
+// component's post-install commands. It neither stops nor restarts services;
+// that is the caller's job, so a batch can do it once around many installs.
+func (a *Agent) installDownloaded(comp Component, release *ReleaseInfo, assetName, localPath string) error {
 	if comp.InstallCmd != "" {
 		// Use custom install command with template substitution
 		ver := strings.TrimPrefix(release.TagName, "v")
@@ -2298,8 +2356,7 @@ func (a *Agent) installComponent(comp Component, assetName string, stopServices 
 		cmdStr = strings.ReplaceAll(cmdStr, "{version}", ver)
 		cmd := exec.Command("sudo", "sh", "-c", cmdStr)
 		if output, err := cmd.CombinedOutput(); err != nil {
-			a.broadcast(WSResponse{Type: "install_error", Error: "Install failed: " + string(output)})
-			return
+			return fmt.Errorf("Install failed: %s", output)
 		}
 	} else if strings.HasSuffix(assetName, ".deb") {
 		// Refresh apt cache so the resolver sees any system deps that the new
@@ -2328,13 +2385,11 @@ func (a *Agent) installComponent(comp Component, assetName string, stopServices 
 			localPath)
 		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		if output, err := cmd.CombinedOutput(); err != nil {
-			a.broadcast(WSResponse{Type: "install_error", Error: "Install failed: " + string(output)})
-			return
+			return fmt.Errorf("Install failed: %s", output)
 		}
 	} else if strings.HasSuffix(assetName, ".zip") && comp.InstallPath != "" {
 		if err := a.extractZip(localPath, comp.InstallPath); err != nil {
-			a.broadcast(WSResponse{Type: "install_error", Error: "Extract failed: " + err.Error()})
-			return
+			return fmt.Errorf("Extract failed: %v", err)
 		}
 	}
 
@@ -2349,33 +2404,22 @@ func (a *Agent) installComponent(comp Component, assetName string, stopServices 
 		}
 	}
 
-	// Restart exactly what we stopped, and confirm it came back. A package's
-	// own maintainer scripts may have started it already, in which case start
-	// is a no-op -- what matters is the is-active check, not who did it.
-	if len(started) > 0 {
-		a.broadcast(WSResponse{Type: "install_progress", Data: map[string]string{"stage": "starting"}})
-		var failed []string
-		for _, svc := range started {
-			if err := systemctlDo("start", svc); err != nil {
-				log.Printf("install: %v", err)
-			}
-			if !unitActive(svc) {
-				failed = append(failed, svc)
-			}
+	return nil
+}
+
+// restartStopped starts what stopForInstall stopped and returns the units
+// that are still not active afterwards.
+func restartStopped(stopped []string) []string {
+	var failed []string
+	for _, svc := range stopped {
+		if err := systemctlDo("start", svc); err != nil {
+			log.Printf("install: %v", err)
 		}
-		if len(failed) > 0 {
-			// The package IS installed; saying so while naming what did not
-			// come back beats a green tick over a dark display.
-			a.broadcast(WSResponse{Type: "install_error",
-				Error: comp.ID + " installed, but did not restart: " +
-					strings.Join(failed, ", ") + " (journalctl -u " + failed[0] + ")"})
-			os.Remove(localPath)
-			return
+		if !unitActive(svc) {
+			failed = append(failed, svc)
 		}
 	}
-
-	os.Remove(localPath)
-	a.broadcast(WSResponse{Type: "install_complete", Success: true, Data: map[string]string{"component": comp.ID, "version": release.TagName}})
+	return failed
 }
 
 func (a *Agent) extractZip(zipPath, destPath string) error {
@@ -2584,6 +2628,15 @@ func (a *Agent) handleWSMessage(msg WSMessage) WSResponse {
 		go a.installComponent(*comp, msg.Asset, msg.StopServices)
 		resp.Success = true
 		resp.Data = map[string]string{"status": "started", "component": comp.ID}
+
+	case "update_all":
+		plan, err := a.startUpdateAll()
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Success = true
+		resp.Data = map[string]interface{}{"components": plan}
 
 	case "time_status":
 		resp.Success = true

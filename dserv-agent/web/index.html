@@ -583,6 +583,7 @@ body.solo .agent-panel {
 		 this.ws.onopen = () => { 
                      this.connected = true; 
                      this.setStatus('connected', 'Connected'); 
+                     if (this.panelOpen && this.panelUsingMainWs) this.panelWs = this.ws;
                      this.ws.send(JSON.stringify({type:'mesh_peers'}));
                      // 'local' needs no directory entry -- open it as soon as
                      // the socket it will borrow is actually up. A named node
@@ -910,6 +911,7 @@ body.solo .agent-panel {
              this.panelStatus = null;
              this.panelComponents = [];
              this.installWorkflow = null;
+             this.updateAllState = null;
              this.osPending = null;
              this.osError = '';
              this.osHideDialogs();
@@ -928,6 +930,7 @@ body.solo .agent-panel {
              this.panelOpen = false;
              this.panelNode = null;
              this.installWorkflow = null;
+             this.updateAllState = null;
              this.el.panelOverlay.classList.remove('open');
              this.el.agentPanel.classList.remove('open');
              this.el.agentPanel.classList.remove('expanded');
@@ -1039,6 +1042,23 @@ body.solo .agent-panel {
              else if (msg.type === 'retype_response') {
 		 this.retypeStarted(msg);
              }
+             else if (msg.type === 'update_all_response') {
+		 this.updateAllStarted(msg);
+             }
+             else if (msg.type === 'update_all_progress') {
+		 this.updateAllProgress(msg.data || {});
+             }
+             else if (msg.type === 'update_all_complete') {
+		 this.updateAllFinished(msg.data || {}, null);
+             }
+             else if (msg.type === 'update_all_error') {
+		 this.updateAllFinished(msg.data || {}, msg.error || 'failed');
+             }
+             // A batch reports through update_all_*; its per-item messages
+             // (the agent's self-update hand-off) would only add noise.
+             else if (msg.type?.startsWith('install_') && this.updateAllState) {
+		 return;
+             }
              else if (msg.type === 'install_progress') {
 		 this.updateInstallWorkflow(msg.data);
              }
@@ -1098,7 +1118,7 @@ body.solo .agent-panel {
 	 // Existing boxes may still have the old components.json order until
 	 // reprovisioned, so this sort is the source of truth for the panel.
 	 sortComponentsForDisplay(comps) {
-             const order = ['dlsh', 'dlsh-interp', 'dserv', 'stim2', 'stim2-render', 'dserv-agent'];
+             const order = ['dlsh', 'dlsh-interp', 'dserv', 'stim2', 'dserv-camera', 'stim2-render', 'dserv-agent'];
              return [...comps].sort((a, b) => {
 		 const idA = (a.component || a).id;
 		 const idB = (b.component || b).id;
@@ -1115,6 +1135,7 @@ body.solo .agent-panel {
              const agent = s.agent || {};
              const comps = this.sortComponentsForDisplay(this.panelComponents || []);
              const services = s.services || {}; // Per-component service statuses
+             const updatable = this.updateAllCandidates();
              
              this.el.panelContent.innerHTML = `
 		 <div class="panel-section">
@@ -1124,18 +1145,24 @@ body.solo .agent-panel {
 			 <div class="panel-info-item"><div class="label">Arch</div><div class="value">${sys.arch||'—'}</div></div>
 			 <div class="panel-info-item"><div class="label">Uptime</div><div class="value">${sys.uptime||'—'}</div></div>
 			 <div class="panel-info-item"><div class="label">Load</div><div class="value">${sys.loadAvg||'—'}</div></div>
-			 <div class="panel-info-item"><div class="label">Profile</div><div class="value" id="profile-cell">${this.renderProfile(s.box)}</div></div>
+			 <div class="os-kernel-col">
+			     <div class="panel-info-item"><div class="label">Profile</div><div class="value" id="profile-cell">${this.renderProfile(s.box)}</div></div>
+			     ${this.renderDservRunning(d, comps)}
+			 </div>
 			 ${this.renderKernelColumn(sys)}
-			 ${this.renderDservRunning(d, comps)}
                      </div>
 		 </div>
 		 ${this.renderOSSection(s.os)}
 		 <div class="panel-section">
                      <div class="panel-section-title">
 			 <span>Software</span>
-			 <button class="component-btn" onclick="app.refreshComps()">Refresh</button>
+			 <span style="display:flex;gap:6px">
+			     ${updatable.length ? `<button class="component-btn update" onclick="app.updateAll()" ${this.updateAllState || this.installWorkflow ? 'disabled' : ''}>Update all (${updatable.length})</button>` : ''}
+			     <button class="component-btn" onclick="app.refreshComps()">Refresh</button>
+			 </span>
                      </div>
-                     <div class="update-order-note"><strong>Update order:</strong> when updates are available, apply them in this order: <strong>dlsh → dserv → stim</strong>.</div>
+                     <div class="update-order-note"><strong>Update order:</strong> <strong>Update all</strong> installs in this order: <strong>dlsh → dserv → stim</strong>. Updating one at a time? Follow the same order.</div>
+                     ${this.renderUpdateAll()}
                      <div id="panel-comps">${comps.length ? comps.map(c => this.renderComp(c, services)).join('') : '<div style="color:#71767b">Loading...</div>'}</div>
 		 </div>
 		 <div class="panel-section">
@@ -1181,7 +1208,7 @@ body.solo .agent-panel {
              const warn = stale
 			? `<div style="color:#fbbf24;font-size:11px;margin-top:4px">${this.esc(installed)} is installed — restart dserv to run it</div>`
 			: '';
-             return `<div class="panel-info-item" style="grid-column:1/-1">
+             return `<div class="panel-info-item">
                  <div class="label">dserv (running)</div>
                  <div class="value">${this.esc(d.version)||'—'}${pid}</div>${warn}
              </div>`;
@@ -1294,6 +1321,7 @@ body.solo .agent-panel {
              }
              setTimeout(() => {
 		 if (!this.retypeTarget) return;
+		 this.rebindPanelSocket();
 		 if (this.panelStatus?.box?.profile === this.retypeTarget) {
                      this.showToast(`Retyped to ${this.retypeTarget}`, 'success');
                      this.retypeTarget = null;
@@ -1314,14 +1342,21 @@ body.solo .agent-panel {
                      this.renderPanel();
                      return;
 		 }
-		 if (this.panelUsingMainWs) {
-                     if (this.ws && this.connected) this.panelWs = this.ws;
-		 } else if (this.panelNode && (!this.panelWs || this.panelWs.readyState > 1)) {
-                     this.connectAgent(this.panelNode);
-		 }
 		 try { this.panelWs?.send(JSON.stringify({type:'status'})); } catch (e) {}
 		 this.retypeWatch(n + 1);
              }, 3000);
+	 }
+
+	 // Point the panel back at a live socket after an agent restart. The
+	 // main socket reconnects as a NEW object, so a panel borrowing it holds
+	 // the dead one (where sends are silently dropped) until rebound; a
+	 // remote panel socket does not reconnect at all and is reopened.
+	 rebindPanelSocket() {
+             if (this.panelUsingMainWs) {
+		 if (this.ws && this.connected) this.panelWs = this.ws;
+             } else if (this.panelNode && (!this.panelWs || this.panelWs.readyState > 1)) {
+		 this.connectAgent(this.panelNode);
+             }
 	 }
 
 	 // The Time section: reads computed by the agent from the unit-name
@@ -1559,7 +1594,7 @@ body.solo .agent-panel {
 			  : missingDeps.length
 			  ? `<span class="follows-note" title="A fresh install needs what this one depends on already here: the agent installs one package at a time and apt cannot fetch these from GitHub on its own.">install ${this.esc(missingDeps.join(', '))} first</span>`
 			  : `${assets}
-                        <button class="component-btn ${hasUpd?'update':''}" onclick="app.install('${c.id}')" ${!comp.assets?.length?'disabled':''}>${btn}</button>`}
+                        <button class="component-btn ${hasUpd?'update':''}" onclick="app.install('${c.id}')" ${!comp.assets?.length || this.updateAllState ?'disabled':''}>${btn}</button>`}
                     </div>
                 </div>
                 ${serviceHtml}
@@ -1942,6 +1977,166 @@ body.solo .agent-panel {
 	 }
 	 
 	 refreshComps() { this.panelWs?.send(JSON.stringify({type:'components'})); }
+
+	 // What Update all would install, by the same rules as the agent's
+	 // updateAllPlan: installed, an update, an asset, and not a follower
+	 // whose leader's install will drag it along (renderComp's followsPending).
+	 // Never anything not installed.
+	 updateAllCandidates() {
+             const all = this.panelComponents || [];
+             return this.sortComponentsForDisplay(all).filter(comp => {
+		 const c = comp.component || comp;
+		 if (!comp.installed || !comp.updateAvailable || !comp.assets?.length || comp.migrating) return false;
+		 const leader = c.followsComponent ? all.find(x => (x.component || x).id === c.followsComponent) : null;
+		 return !(leader && leader.installed && leader.updateAvailable);
+             });
+	 }
+
+	 updateAll() {
+             const comps = this.updateAllCandidates();
+             if (!comps.length) return;
+             const ids = comps.map(comp => (comp.component || comp).id);
+             const svcStatus = this.panelStatus?.services || {};
+             const stops = [...new Set(ids.filter(id => id !== 'dserv-agent').flatMap(id => this.getServicesToStop(id)))]
+                   .filter(svc => svcStatus[svc] !== 'inactive');
+             const lines = comps.map(comp => `• ${(comp.component || comp).name}  ${comp.currentVersion} → ${comp.latestVersion}`);
+             let msg = `Update ${comps.length} component${comps.length > 1 ? 's' : ''}?\n\n${lines.join('\n')}`;
+             if (stops.length) msg += `\n\nThis will temporarily stop: ${stops.join(', ')}`;
+             if (ids.includes('dserv')) msg += `\n\nThe agent restarts a few seconds after it finishes; this panel reconnects on its own.`;
+             else if (ids.includes('dserv-agent')) msg += `\n\nThe management agent updates last and restarts; this panel reconnects on its own.`;
+             if (!confirm(msg)) return;
+
+             this.updateAllState = {
+		 items: comps.map(comp => ({ id: (comp.component || comp).id, name: (comp.component || comp).name,
+                                            from: comp.currentVersion, to: comp.latestVersion, state: 'pending' })),
+		 title: 'Starting…', error: null, done: false,
+		 agentStart: this.panelStatus?.agent?.startTime
+             };
+             this.renderPanel();
+             this.panelWs?.send(JSON.stringify({type: 'update_all'}));
+	 }
+
+	 updateAllStarted(msg) {
+             const ua = this.updateAllState;
+             if (!msg.success) {
+		 this.showToast('Update all: ' + (msg.error || 'failed to start'), 'error');
+		 this.updateAllState = null;
+		 this.renderPanel();
+		 return;
+             }
+             const plan = msg.data?.components || [];
+             if (!plan.length) {
+		 this.showToast('Everything is already up to date', 'success');
+		 this.updateAllState = null;
+		 this.refreshPanel();
+		 return;
+             }
+             // The agent's plan is the one that runs; it can differ from what
+             // the panel counted if the component list was stale.
+             this.updateAllState = {
+		 ...(ua || { error: null, done: false }),
+		 items: plan.map(p => ({ id: p.id, name: p.name || p.id, from: p.from, to: p.to, state: 'pending' })),
+		 title: 'Downloading…'
+             };
+             this.renderPanel();
+	 }
+
+	 updateAllProgress(d) {
+             // A batch started from another browser still locks this one's buttons.
+             if (!this.updateAllState) this.updateAllState = { items: [], title: '', error: null, done: false, agentStart: this.panelStatus?.agent?.startTime };
+             const ua = this.updateAllState;
+             const item = ua.items[d.index];
+             const name = item?.name || d.component || '';
+             const n = d.total ? ` (${d.index + 1}/${d.total})` : '';
+             ua.items.forEach((it, i) => {
+		 if (d.stage === 'downloading' && i < d.index) it.state = 'downloaded';
+		 if ((d.stage === 'installing' || d.stage === 'self-update') && i < d.index && it.state !== 'done') it.state = 'done';
+		 // The agent's own package is fetched by its hand-off unit, not here.
+		 if (d.stage === 'stopping' && it.id !== 'dserv-agent') it.state = 'downloaded';
+             });
+             if (d.stage === 'downloading') { if (item) item.state = 'downloading'; ua.title = `Downloading ${name}${n}…`; }
+             else if (d.stage === 'stopping') ua.title = 'Stopping services…';
+             else if (d.stage === 'installing') { if (item) item.state = 'installing'; ua.title = `Installing ${name}${n}…`; }
+             else if (d.stage === 'starting') {
+		 ua.items.forEach(it => { if (it.state === 'installing') it.state = 'done'; });
+		 ua.title = 'Restarting services…';
+             }
+             else if (d.stage === 'migration') ua.title = 'Scheduling the agent update…';
+             else if (d.stage === 'self-update') { if (item) item.state = 'installing'; ua.title = 'Updating the agent…'; }
+             this.renderPanel();
+	 }
+
+	 updateAllFinished(d, error) {
+             if (!this.updateAllState) this.updateAllState = { items: [], title: '', error: null, done: false, agentStart: this.panelStatus?.agent?.startTime };
+             const ua = this.updateAllState;
+             const updated = d.updated || [];
+             ua.items.forEach(it => {
+		 if (updated.includes(it.id)) it.state = 'done';
+		 else if (error && it.id === d.component) it.state = 'error';
+		 else if (it.state !== 'done') it.state = 'pending';
+             });
+             ua.done = true;
+             ua.error = error;
+             const count = `${updated.length} component${updated.length === 1 ? '' : 's'}`;
+             if (error) {
+		 ua.title = `Stopped${d.component ? ' at ' + d.component : ''}: ${error}`;
+		 this.showToast('Update all failed: ' + error, 'error');
+             } else {
+		 ua.title = `Updated ${count}`;
+		 this.showToast(`Updated ${count}`, 'success');
+             }
+             if (d.agentRestarting) {
+		 ua.title += ' — waiting for the agent to restart…';
+		 this.renderPanel();
+		 this.updateAllReattach(0);
+		 return;
+             }
+             this.renderPanel();
+             this.refreshPanel();
+             setTimeout(() => { if (this.updateAllState === ua) { this.updateAllState = null; this.renderPanel(); } }, error ? 8000 : 3000);
+	 }
+
+	 // After a dserv update the migration restarts the agent. Same rebinding
+	 // as retypeWatch: the borrowed main socket reconnects on its own, a
+	 // remote panel socket has to be reopened.
+	 updateAllReattach(n) {
+             const ua = this.updateAllState;
+             if (!ua) return;
+             if (n > 40) { // ~2 min
+		 this.showToast('The agent has not restarted yet — press Refresh to check', 'error');
+		 this.updateAllState = null;
+		 this.renderPanel();
+		 return;
+             }
+             setTimeout(() => {
+		 if (this.updateAllState !== ua) return;
+		 this.rebindPanelSocket();
+		 const start = this.panelStatus?.agent?.startTime;
+		 if (start && start !== ua.agentStart) {
+                     this.showToast('Agent restarted', 'success');
+                     this.updateAllState = null;
+                     this.renderPanel();
+                     this.refreshPanel();
+                     return;
+		 }
+		 try { this.panelWs?.send(JSON.stringify({type:'status'})); } catch (e) {}
+		 this.updateAllReattach(n + 1);
+             }, 3000);
+	 }
+
+	 renderUpdateAll() {
+             const ua = this.updateAllState;
+             if (!ua) return '';
+             const icons = { done: '✓', error: '✗', downloading: '◉', installing: '◉', downloaded: '○', pending: '○' };
+             const cls = { done: 'done', error: 'error', downloading: 'active', installing: 'active', downloaded: 'pending', pending: 'pending' };
+             const note = { downloading: ' — downloading', downloaded: ' — downloaded', installing: ' — installing' };
+             const steps = ua.items.map(it => `<div class="workflow-step ${cls[it.state]}"><span class="step-icon">${icons[it.state]}</span><span>${this.esc(it.name)} ${this.esc(it.from)} → ${this.esc(it.to)}${note[it.state] || ''}</span></div>`).join('');
+             const color = ua.error ? '#f87171' : ua.done ? '#34d399' : '#e7e9ea';
+             return `<div class="install-workflow" style="margin-bottom:12px">
+		 <div class="workflow-title" style="color:${color}">${this.esc(ua.title)}</div>
+		 <div class="workflow-steps">${steps}</div>
+             </div>`;
+	 }
 	 
 	 install(id) { 
              const sel = document.getElementById('asset-'+id); 
