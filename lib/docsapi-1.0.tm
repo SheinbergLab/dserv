@@ -47,7 +47,10 @@ proc ::docsapi::encode_value {gen value {top 0}} {
         $gen bool false
     } elseif {[string is integer -strict $value]} {
         $gen integer $value
-    } elseif {[string is double -strict $value]} {
+    } elseif {[string is double -strict $value]
+              && ![regexp -nocase {^\s*[-+]?(nan|inf)} $value]} {
+        # NaN/Inf pass `string is double` but are not JSON numbers (the
+        # generator errors on them), so they fall through to string.
         $gen double $value
     } elseif {[is_list_of_dicts $value]} {
         # Array of objects (check this before is_dict since dicts are also lists)
@@ -60,11 +63,28 @@ proc ::docsapi::encode_value {gen value {top 0}} {
     }
 }
 
+# Keys whose values are always prose or identifiers. encode_value guesses a
+# type from the text, so without this a two-word description ("numeric
+# value") went out as the object {"numeric":"value"}, a "NaN" default as an
+# invalid number, and an empty example as null.
+namespace eval ::docsapi {
+    variable text_keys {
+        slug title summary content namespace syntax returnType seeAlso
+        difficulty stability deprecatedMsg name type description default
+        code expectedOutput outputType exampleType snippet hint text
+    }
+}
+
 proc ::docsapi::encode_dict {gen d} {
+    variable text_keys
     $gen map_open
     dict for {key val} $d {
         $gen string $key
-        encode_value $gen $val 0
+        if {$key in $text_keys} {
+            $gen string $val
+        } else {
+            encode_value $gen $val 0
+        }
     }
     $gen map_close
 }
