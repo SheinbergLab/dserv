@@ -136,6 +136,25 @@ Check for available dserv updates.
 #### POST /api/update/install
 Install latest dserv update. Progress streamed via WebSocket.
 
+#### GET/POST /api/update-all
+Update every installed component that has a newer release, in one step
+(`POST`), or report the current or last run (`GET`). `POST ?mode=repair`
+only finishes an interrupted install (`dpkg --configure -a`, then
+`apt-get -f install`, refused if apt would remove anything).
+
+The run is the transient unit `dserv-update-all`, not the agent: it
+repairs dpkg if needed, downloads every package (and apt's new
+dependencies) before stopping anything, installs all `.deb`s in one apt
+transaction, restarts what it stopped, and restarts the agent last. Its
+plan, script and status files are in `/var/lib/dserv-agent/update-all/`;
+its output is `journalctl -u dserv-update-all`. To rerun it by hand:
+`sudo sh /var/lib/dserv-agent/update-all/update-all.sh /var/lib/dserv-agent/update-all`.
+
+WebSocket: `update_all`, `dpkg_repair`, `update_all_log`; pushes
+`update_all_progress`, `update_all_output` (log lines) and
+`update_all_done`. `status` carries `updateAll` (the run) and `dpkg` (set
+when `dpkg --audit` reports unfinished work).
+
 #### POST /api/system/reboot
 Reboot the system (requires `-allow-reboot` flag).
 

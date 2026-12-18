@@ -503,8 +503,8 @@ body.solo .agent-panel {
     </div>
     <div class="os-modal" id="os-log" hidden>
         <div class="os-modal-card os-log-card">
-            <h3>OS package upgrade</h3>
-            <p>Runs on the box as <code>dserv-os-upgrade</code>: closing this window does not stop it, and nothing reboots by itself.</p>
+            <h3 id="os-log-title">OS package upgrade</h3>
+            <p id="os-log-note">Runs on the box as <code>dserv-os-upgrade</code>: closing this window does not stop it, and nothing reboots by itself.</p>
             <pre id="os-log-body"></pre>
             <div class="os-modal-actions">
                 <button class="panel-btn secondary" onclick="app.osCloseLog()">Close</button>
@@ -583,6 +583,10 @@ body.solo .agent-panel {
 		 this.ws.onopen = () => { 
                      this.connected = true; 
                      this.setStatus('connected', 'Connected'); 
+                     // A panel borrowing this socket still holds the old,
+                     // closed one: sends to it are dropped silently, so the
+                     // panel never refreshes after an agent restart.
+                     if (this.panelOpen && this.panelUsingMainWs) this.panelWs = this.ws;
                      this.ws.send(JSON.stringify({type:'mesh_peers'}));
                      // 'local' needs no directory entry -- open it as soon as
                      // the socket it will borrow is actually up. A named node
@@ -910,6 +914,8 @@ body.solo .agent-panel {
              this.panelStatus = null;
              this.panelComponents = [];
              this.installWorkflow = null;
+             this.uaPending = null;
+             this.uaDismissed = null;
              this.osPending = null;
              this.osError = '';
              this.osHideDialogs();
@@ -1053,6 +1059,7 @@ body.solo .agent-panel {
 		 this.showToast('Install failed: ' + msg.error, 'error'); 
              }
              else if (msg.type?.startsWith('os_')) this.handleOSMsg(msg);
+             else if (msg.type?.startsWith('update_all') || msg.type === 'dpkg_repair_response') this.handleUpdateAllMsg(msg);
 	 }
 	 
 	 // Build dependency graph from components
@@ -1098,7 +1105,7 @@ body.solo .agent-panel {
 	 // Existing boxes may still have the old components.json order until
 	 // reprovisioned, so this sort is the source of truth for the panel.
 	 sortComponentsForDisplay(comps) {
-             const order = ['dlsh', 'dlsh-interp', 'dserv', 'stim2', 'stim2-render', 'dserv-agent'];
+             const order = ['dlsh', 'dlsh-interp', 'dserv', 'stim2', 'dserv-camera', 'stim2-render', 'dserv-agent'];
              return [...comps].sort((a, b) => {
 		 const idA = (a.component || a).id;
 		 const idB = (b.component || b).id;
@@ -1115,6 +1122,9 @@ body.solo .agent-panel {
              const agent = s.agent || {};
              const comps = this.sortComponentsForDisplay(this.panelComponents || []);
              const services = s.services || {}; // Per-component service statuses
+             const uaBusy = this.updateAllBusy();
+             const updatable = this.updateAllCandidates();
+             if (uaBusy) this.updateAllWatch();
              
              this.el.panelContent.innerHTML = `
 		 <div class="panel-section">
@@ -1133,9 +1143,14 @@ body.solo .agent-panel {
 		 <div class="panel-section">
                      <div class="panel-section-title">
 			 <span>Software</span>
-			 <button class="component-btn" onclick="app.refreshComps()">Refresh</button>
+			 <span style="display:flex;gap:6px">
+			     ${updatable.length ? `<button class="component-btn update" onclick="app.updateAll()" ${uaBusy || this.installWorkflow ? 'disabled' : ''}>Update all (${updatable.length})</button>` : ''}
+			     <button class="component-btn" onclick="app.refreshComps()">Refresh</button>
+			 </span>
                      </div>
-                     <div class="update-order-note"><strong>Update order:</strong> when updates are available, apply them in this order: <strong>dlsh → dserv → stim</strong>.</div>
+                     <div class="update-order-note"><strong>Update order:</strong> <strong>Update all</strong> installs everything in one step, in this order: <strong>dlsh → dserv → stim</strong>. Updating one at a time? Follow the same order.</div>
+                     ${this.renderDpkgRepair(s.dpkg, uaBusy)}
+                     ${this.renderUpdateAll(s.updateAll)}
                      <div id="panel-comps">${comps.length ? comps.map(c => this.renderComp(c, services)).join('') : '<div style="color:#71767b">Loading...</div>'}</div>
 		 </div>
 		 <div class="panel-section">
@@ -1314,14 +1329,22 @@ body.solo .agent-panel {
                      this.renderPanel();
                      return;
 		 }
-		 if (this.panelUsingMainWs) {
-                     if (this.ws && this.connected) this.panelWs = this.ws;
-		 } else if (this.panelNode && (!this.panelWs || this.panelWs.readyState > 1)) {
-                     this.connectAgent(this.panelNode);
-		 }
+		 this.rebindPanelSocket();
 		 try { this.panelWs?.send(JSON.stringify({type:'status'})); } catch (e) {}
 		 this.retypeWatch(n + 1);
              }, 3000);
+	 }
+
+	 // Point the panel back at a live socket after an agent restart. The
+	 // main socket reconnects as a NEW object (ws.onopen rebinds a panel
+	 // borrowing it); a remote panel socket does not reconnect at all and
+	 // is reopened here.
+	 rebindPanelSocket() {
+             if (this.panelUsingMainWs) {
+		 if (this.ws && this.connected) this.panelWs = this.ws;
+             } else if (this.panelNode && (!this.panelWs || this.panelWs.readyState > 1)) {
+		 this.connectAgent(this.panelNode);
+             }
 	 }
 
 	 // The Time section: reads computed by the agent from the unit-name
@@ -1559,7 +1582,7 @@ body.solo .agent-panel {
 			  : missingDeps.length
 			  ? `<span class="follows-note" title="A fresh install needs what this one depends on already here: the agent installs one package at a time and apt cannot fetch these from GitHub on its own.">install ${this.esc(missingDeps.join(', '))} first</span>`
 			  : `${assets}
-                        <button class="component-btn ${hasUpd?'update':''}" onclick="app.install('${c.id}')" ${!comp.assets?.length?'disabled':''}>${btn}</button>`}
+                        <button class="component-btn ${hasUpd?'update':''}" onclick="app.install('${c.id}')" ${!comp.assets?.length || this.updateAllBusy() ?'disabled':''}>${btn}</button>`}
                     </div>
                 </div>
                 ${serviceHtml}
@@ -1850,16 +1873,30 @@ body.solo .agent-panel {
              this.panelWs?.send(JSON.stringify({type:'os_log'}));
 	 }
 
-	 osOpenLog() {
+	 osOpenLog() { this.openLog('os'); }
+
+	 // The log modal serves the OS upgrade and Update all; lines from one
+	 // never land in the other's log.
+	 openLog(kind) {
+             this.logKind = kind;
+             const title = document.getElementById('os-log-title');
+             const note = document.getElementById('os-log-note');
+             if (kind === 'update') {
+		 if (title) title.textContent = 'Update all';
+		 if (note) note.innerHTML = 'Runs on the box as <code>dserv-update-all</code>: closing this window does not stop it. The agent restarts near the end; the panel reconnects on its own.';
+             } else {
+		 if (title) title.textContent = 'OS package upgrade';
+		 if (note) note.innerHTML = 'Runs on the box as <code>dserv-os-upgrade</code>: closing this window does not stop it, and nothing reboots by itself.';
+             }
              const body = document.getElementById('os-log-body');
              if (body) body.textContent = '';
              document.getElementById('os-log').hidden = false;
 	 }
 
-	 osLogLine(line) {
+	 osLogLine(line, kind = 'os') {
              const body = document.getElementById('os-log-body');
              const modal = document.getElementById('os-log');
-             if (!body || !modal || modal.hidden) return;
+             if (!body || !modal || modal.hidden || (this.logKind || 'os') !== kind) return;
              const stick = body.scrollTop + body.clientHeight >= body.scrollHeight - 4;
              body.textContent += (body.textContent ? '\n' : '') + line;
              if (stick) body.scrollTop = body.scrollHeight;
@@ -1927,6 +1964,9 @@ body.solo .agent-panel {
              if (running === 'upgrade') {
 		 this.osLogLine('— Lost the connection to the agent. The upgrade keeps running on the box; reopen the panel to follow it.');
              }
+             if (this.updateAllBusy()) {
+		 this.osLogLine('— Lost the connection to the agent (it restarts near the end of an update). The update keeps running on the box; reconnecting…', 'update');
+             }
 	 }
 	 
 	 restartAgent() { 
@@ -1942,6 +1982,208 @@ body.solo .agent-panel {
 	 }
 	 
 	 refreshComps() { this.panelWs?.send(JSON.stringify({type:'components'})); }
+
+	 // ---- Update all / Repair packages (agent: updateall.go) ----
+	 //
+	 // The run is a systemd unit on the box, not this page and not the
+	 // agent: the panel only starts it and shows the state the agent reads
+	 // back (status.updateAll), which survives a reload and the agent's own
+	 // restart near the end of the run.
+
+	 updateAllBusy() {
+             return !!(this.uaPending || this.panelStatus?.updateAll?.running);
+	 }
+
+	 // a < b for display only; the agent decides with dpkg's own ordering.
+	 verLess(a, b) {
+             const pa = String(a || '').replace(/^v/, '').split(/[^0-9]+/).filter(Boolean).map(Number);
+             const pb = String(b || '').replace(/^v/, '').split(/[^0-9]+/).filter(Boolean).map(Number);
+             for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+		 const x = pa[i] || 0, y = pb[i] || 0;
+		 if (x !== y) return x < y;
+             }
+             return false;
+	 }
+
+	 // What Update all would install, by the agent's updateAllPlan rules:
+	 // installed, a NEWER release, an installable asset. Never anything not
+	 // installed. The agent's plan is the one that runs.
+	 updateAllCandidates() {
+             return this.sortComponentsForDisplay(this.panelComponents || []).filter(comp => {
+		 const c = comp.component || comp;
+		 if (!comp.installed || !comp.updateAvailable || !comp.assets?.length || comp.migrating) return false;
+		 if (!c.installCmd && !comp.assets[0].endsWith('.deb')) return false;
+		 return this.verLess(comp.currentVersion, comp.latestVersion);
+             });
+	 }
+
+	 updateAll() {
+             const comps = this.updateAllCandidates();
+             if (!comps.length) return;
+             const ids = comps.map(comp => (comp.component || comp).id);
+             const svcStatus = this.panelStatus?.services || {};
+             const stops = [...new Set(ids.filter(id => id !== 'dserv-agent').flatMap(id => this.getServicesToStop(id)))]
+                   .filter(svc => svcStatus[svc] !== 'inactive');
+             const lines = comps.map(comp => `• ${(comp.component || comp).name}  ${comp.currentVersion} → ${comp.latestVersion}`);
+             let msg = `Update ${comps.length} component${comps.length > 1 ? 's' : ''}?\n\n${lines.join('\n')}`;
+             msg += '\n\nEverything downloads first; nothing is stopped if a download fails. Then one install, on the box, in its own service.';
+             if (stops.length) msg += `\n\nThis will temporarily stop: ${stops.join(', ')}`;
+             if (ids.includes('dserv') || ids.includes('dserv-agent')) msg += '\n\nThe agent restarts at the end; this panel reconnects on its own.';
+             if (!confirm(msg)) return;
+             this.startUpdateAll('update');
+	 }
+
+	 dpkgRepair() {
+             if (!confirm('Finish interrupted installs?\n\nRuns dpkg --configure -a, then apt-get -f install, on the box in its own service. It refuses to go ahead if apt would remove any package.')) return;
+             this.startUpdateAll('repair');
+	 }
+
+	 startUpdateAll(mode) {
+             this.uaPending = mode;
+             this.uaPendingAt = Date.now();
+             this.uaDismissed = null;
+             this.renderPanel();
+             this.openLog('update');
+             this.panelWs?.send(JSON.stringify({type: mode === 'repair' ? 'dpkg_repair' : 'update_all'}));
+	 }
+
+	 updateAllShowLog() {
+             this.openLog('update');
+             this.osLogLine('Loading the log…', 'update');
+             this.panelWs?.send(JSON.stringify({type:'update_all_log'}));
+	 }
+
+	 updateAllDismiss() {
+             this.uaDismissed = this.panelStatus?.updateAll?.started || null;
+             this.renderPanel();
+	 }
+
+	 handleUpdateAllMsg(msg) {
+             switch (msg.type) {
+             case 'update_all_response':
+             case 'dpkg_repair_response':
+		 this.uaPending = null;
+		 if (!msg.success) {
+                     this.osLogLine('— ' + (msg.error || 'could not start'), 'update');
+                     this.showToast((msg.type === 'dpkg_repair_response' ? 'Repair: ' : 'Update all: ') + (msg.error || 'could not start'), 'error');
+		 } else if (msg.data?.mode === 'update' && !(msg.data.components || []).length) {
+                     this.osCloseLog();
+                     this.showToast('Everything is already up to date', 'success');
+                     this.refreshPanel();
+                     return;
+		 }
+		 this.osRefreshStatus();
+		 return;
+             case 'update_all_output':
+		 if (msg.data?.line != null) this.osLogLine(msg.data.line, 'update');
+		 return;
+             case 'update_all_progress':
+		 if (this.panelStatus && msg.data) { this.panelStatus.updateAll = msg.data; this.renderPanel(); }
+		 return;
+             case 'update_all_done': {
+		 const ua = msg.data || {};
+		 if (this.panelStatus) this.panelStatus.updateAll = ua;
+		 const what = ua.mode === 'repair' ? 'Repair' : 'Update all';
+		 this.osLogLine(msg.success ? `— ${what} finished.` : `— ${what}: ${msg.error || ua.result || 'failed'}`, 'update');
+		 this.showToast(msg.success ? `${what} finished` : `${what} failed`, msg.success ? 'success' : 'error');
+		 this.refreshPanel();
+		 return;
+             }
+             case 'update_all_log_response':
+		 if ((this.logKind || 'os') === 'update') this.osSetLog(msg.data?.log);
+		 return;
+             }
+	 }
+
+	 // While a run is going, keep asking for status: the agent restarts
+	 // near the end and its broadcasts stop. Ends when the agent (old or
+	 // new) reports the run finished -- a state, not a timeout.
+	 updateAllWatch() {
+             if (this.uaWatchTimer) return;
+             const tick = () => {
+		 this.uaWatchTimer = null;
+		 // The start reply can be lost to a socket drop: once the agent
+		 // reports the run (or 30 s pass with none), stop waiting for it.
+		 if (this.uaPending && (this.panelStatus?.updateAll?.running || Date.now() - this.uaPendingAt > 30000)) {
+                     this.uaPending = null;
+                     this.renderPanel();
+		 }
+		 if (!this.panelOpen || !this.updateAllBusy()) {
+                     this.refreshComps();
+                     return;
+		 }
+		 this.rebindPanelSocket();
+		 try { this.panelWs?.send(JSON.stringify({type:'status'})); } catch (e) {}
+		 this.uaWatchTimer = setTimeout(tick, 3000);
+             };
+             this.uaWatchTimer = setTimeout(tick, 3000);
+	 }
+
+	 renderDpkgRepair(dpkg, busy) {
+             if (!dpkg || busy) return '';
+             const first = (dpkg.audit || '').split('\n')[0];
+             return `<div class="os-row os-warn" style="margin-bottom:8px"><span title="${this.esc(dpkg.audit)}"><strong>Packages need repair:</strong> an earlier install did not finish. ${this.esc(first)}</span>
+		 <button class="panel-btn warning os-row-btn" onclick="app.dpkgRepair()">Repair…</button></div>`;
+	 }
+
+	 renderUpdateAll(ua) {
+             if (this.uaPending && !ua?.running) {
+		 return `<div class="install-workflow" style="margin-bottom:12px"><div class="workflow-title">Starting…</div></div>`;
+             }
+             if (!ua) return '';
+             const failed = ua.result === 'failed' || ua.result === 'interrupted';
+             if (!ua.running) {
+		 if (this.uaDismissed && this.uaDismissed === ua.started) return '';
+		 // A success stays up a while; a failure until dismissed.
+		 if (!failed && Date.now() - Date.parse(ua.finished || ua.started || 0) > 15 * 60000) return '';
+             }
+             const repair = ua.mode === 'repair';
+             const order = repair ? ['preflight', 'agent'] : ['preflight', 'fetch', 'stop', 'install', 'start', 'agent'];
+             const labels = {
+		 preflight: 'Check for interrupted installs', fetch: 'Download everything', stop: 'Stop services',
+		 install: 'Install (one apt transaction)', start: 'Restart services', agent: 'Restart the agent'
+             };
+             const at = { repair: 'preflight', post: 'install' }[ua.phase] || ua.phase;
+             const idx = order.indexOf(at);
+             const steps = order.map((p, i) => {
+		 let state = 'pending';
+		 if (ua.result === 'ok') state = 'done';
+		 else if (i < idx) state = 'done';
+		 else if (i === idx) state = ua.running ? 'active' : (failed ? 'error' : 'done');
+		 const icon = { done: '✓', error: '✗', active: '◉', pending: '○' }[state];
+		 const detail = i === idx && ua.running && ua.detail ? ` — ${this.esc(ua.detail)}` : '';
+		 return `<div class="workflow-step ${state}"><span class="step-icon">${icon}</span><span>${labels[p]}${detail}</span></div>`;
+             }).join('');
+             const items = (ua.items || []).map(it => `${this.esc(it.name || it.id)} ${this.esc(it.from)} → ${this.esc(it.to)}`).join(' · ');
+
+             let title, color = '#e7e9ea';
+             if (ua.running) {
+		 title = repair ? 'Repairing packages…' : 'Updating…';
+             } else if (ua.result === 'ok') {
+		 color = '#34d399';
+		 title = repair ? (ua.repaired ? 'Repaired: the interrupted install is finished' : 'Nothing needed repair')
+		     : `Updated ${(ua.items || []).length} component${(ua.items || []).length === 1 ? '' : 's'}`;
+             } else if (ua.result === 'interrupted') {
+		 color = '#f87171';
+		 title = `${repair ? 'Repair' : 'Update all'} was interrupted${ua.code ? ` (exit ${this.esc(ua.code)})` : ''}: it stopped before it finished.`;
+             } else {
+		 color = '#f87171';
+		 title = `${repair ? 'Repair' : 'Update all'} failed: ${this.esc(ua.error || 'see the log')}`;
+             }
+             const repaired = ua.repaired && !repair ? `<div class="os-row os-dim"><span>Finished an interrupted install first.</span></div>` : '';
+             const buttons = [
+		 `<button class="panel-btn secondary os-row-btn" onclick="app.updateAllShowLog()">Show log</button>`,
+		 failed ? `<button class="panel-btn warning os-row-btn" onclick="app.dpkgRepair()">Repair packages…</button>` : '',
+		 !ua.running ? `<button class="panel-btn secondary os-row-btn" onclick="app.updateAllDismiss()">Dismiss</button>` : ''
+             ].join('');
+             return `<div class="install-workflow" style="margin-bottom:12px">
+		 <div class="workflow-title" style="color:${color}">${title}</div>
+		 ${items ? `<div class="os-row os-dim" style="padding-top:0">${items}</div>` : ''}
+		 <div class="workflow-steps">${steps}</div>
+		 ${repaired}
+		 <div style="display:flex;gap:8px;margin-top:12px">${buttons}</div>
+             </div>`;
+	 }
 	 
 	 install(id) { 
              const sel = document.getElementById('asset-'+id); 

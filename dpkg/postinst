@@ -123,9 +123,15 @@ systemctl restart dserv-agent 2>/dev/null || true
 
 MIGRATE
     chmod 0755 /var/lib/dserv/agent-migrate.sh
-    systemd-run --collect --on-active=20 \
-        --unit=dserv-agent-migrate \
-        /var/lib/dserv/agent-migrate.sh >/dev/null 2>&1 || true
+    # Not from inside the agent's Update all (dserv-update-all): that batch is
+    # one apt transaction that may still be installing other packages 20s from
+    # now, and it runs this script itself once everything is in. The script is
+    # still written above, so the batch runs this release's copy.
+    if ! systemctl is-active --quiet dserv-update-all.service 2>/dev/null; then
+        systemd-run --collect --on-active=20 \
+            --unit=dserv-agent-migrate \
+            /var/lib/dserv/agent-migrate.sh >/dev/null 2>&1 || true
+    fi
 fi
 
 # Refresh dynamic lib cache for libs installed with package.

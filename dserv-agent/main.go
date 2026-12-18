@@ -200,6 +200,11 @@ type StatusInfo struct {
 	Box      *BoxIdentity      `json:"box,omitempty"`
 	Retype   *RetypeState      `json:"retype,omitempty"`
 	OS       *OSUpdateState    `json:"os,omitempty"` // apt boxes only
+
+	// UpdateAll is the current or last Update all / Repair run (updateall.go);
+	// Dpkg is set when dpkg has unfinished work and the panel offers Repair.
+	UpdateAll *UpdateAllState `json:"updateAll,omitempty"`
+	Dpkg      *DpkgState      `json:"dpkg,omitempty"`
 }
 
 // BoxIdentity is the declared identity the bootstrap records in
@@ -695,6 +700,7 @@ Environment:
 	agent.loadComponents()
 	log.Printf("  Loaded %d components", len(agent.components))
 	agent.resumeOSUpgrade()
+	agent.resumeUpdateAll()
 	go agent.osRefreshLoop()
 
 	if len(cfg.RegistryURLs) > 0 && cfg.Workgroup != "" {
@@ -724,6 +730,7 @@ Environment:
 	mux.HandleFunc("/api/components", agent.auth(agent.handleComponents))
 	mux.HandleFunc("/api/components/", agent.auth(agent.handleComponentAction))
 	mux.HandleFunc("/api/retype", agent.auth(agent.handleRetype))
+	mux.HandleFunc("/api/update-all", agent.auth(agent.handleUpdateAll))
 	mux.HandleFunc("/api/retype/profiles", agent.auth(agent.handleRetypeProfiles))
 	mux.HandleFunc("/api/time/status", agent.auth(agent.handleTimeStatus))
 	mux.HandleFunc("/api/time/role", agent.auth(agent.handleTimeRole))
@@ -1351,6 +1358,9 @@ func (a *Agent) getStatus() StatusInfo {
 		Box:      readBoxIdentity(boxConfPath),
 		Retype:   retypeStatus(),
 		OS:       a.osUpdateStatus(),
+
+		UpdateAll: a.updateAllStatus(),
+		Dpkg:      a.dpkgHealth(),
 	}
 }
 
@@ -2207,6 +2217,11 @@ func stopForInstall(services []string) ([]string, error) {
 }
 
 func (a *Agent) installComponent(comp Component, assetName string, stopServices []string) {
+	if unitActive(updateAllUnit) {
+		a.broadcast(WSResponse{Type: "install_error", Error: "Update all is running; wait for it to finish"})
+		return
+	}
+	defer a.invalidateDpkgHealth()
 	a.broadcast(WSResponse{Type: "install_progress", Data: map[string]string{"stage": "checking", "component": comp.ID}})
 
 	release := a.getLatestRelease(comp.Repo)
@@ -2298,7 +2313,7 @@ func (a *Agent) installComponent(comp Component, assetName string, stopServices 
 		cmdStr = strings.ReplaceAll(cmdStr, "{version}", ver)
 		cmd := exec.Command("sudo", "sh", "-c", cmdStr)
 		if output, err := cmd.CombinedOutput(); err != nil {
-			a.broadcast(WSResponse{Type: "install_error", Error: "Install failed: " + string(output)})
+			a.broadcast(WSResponse{Type: "install_error", Error: installFailure(output)})
 			return
 		}
 	} else if strings.HasSuffix(assetName, ".deb") {
@@ -2328,7 +2343,7 @@ func (a *Agent) installComponent(comp Component, assetName string, stopServices 
 			localPath)
 		cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive")
 		if output, err := cmd.CombinedOutput(); err != nil {
-			a.broadcast(WSResponse{Type: "install_error", Error: "Install failed: " + string(output)})
+			a.broadcast(WSResponse{Type: "install_error", Error: installFailure(output)})
 			return
 		}
 	} else if strings.HasSuffix(assetName, ".zip") && comp.InstallPath != "" {
@@ -2679,6 +2694,23 @@ func (a *Agent) handleWSMessage(msg WSMessage) WSResponse {
 	case "os_log":
 		resp.Success = true
 		resp.Data = map[string]string{"log": osUpgradeLog()}
+
+	case "update_all", "dpkg_repair":
+		mode := "update"
+		if msg.Type == "dpkg_repair" {
+			mode = "repair"
+		}
+		items, err := a.startUpdateAll(mode)
+		if err != nil {
+			resp.Error = err.Error()
+			return resp
+		}
+		resp.Success = true
+		resp.Data = map[string]interface{}{"mode": mode, "components": items}
+
+	case "update_all_log":
+		resp.Success = true
+		resp.Data = map[string]string{"log": updateAllLog()}
 	}
 
 	return resp
@@ -2800,4 +2832,33 @@ func writeJSON(w http.ResponseWriter, code int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
+}
+
+// installFailure is an install's error text, pointing at Repair packages when
+// apt refused because an earlier dpkg run was interrupted.
+func installFailure(output []byte) string {
+	msg := "Install failed: " + string(output)
+	if isDpkgInterrupted(string(output)) {
+		msg += "\n\nAn earlier install was interrupted. Use Repair packages in the Software section, then try again."
+	}
+	return msg
+}
+
+// /api/update-all: GET the current or last run; POST to start one
+// (?mode=repair for Repair packages). The curl twin of the panel's buttons,
+// for sweeping a set of rigs.
+func (a *Agent) handleUpdateAll(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case "GET":
+		writeJSON(w, 200, map[string]interface{}{"updateAll": a.updateAllStatus(), "dpkg": a.dpkgHealth()})
+	case "POST":
+		items, err := a.startUpdateAll(r.URL.Query().Get("mode"))
+		if err != nil {
+			writeJSON(w, 409, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 202, map[string]interface{}{"components": items, "unit": updateAllUnit})
+	default:
+		http.Error(w, "Method not allowed", 405)
+	}
 }

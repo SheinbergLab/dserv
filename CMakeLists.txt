@@ -360,6 +360,8 @@ if(GO_EXECUTABLE)
         # CMake re-glob when files are added/removed.
         file(GLOB DSERV_AGENT_GO_FILES CONFIGURE_DEPENDS ${DSERV_AGENT_SOURCE_DIR}/*.go)
         file(GLOB DSERV_AGENT_WEB_FILES CONFIGURE_DEPENDS ${DSERV_AGENT_SOURCE_DIR}/web/*)
+        # go:embed'd scripts (update_all.sh, the extio setup scripts, ...).
+        file(GLOB DSERV_AGENT_SH_FILES CONFIGURE_DEPENDS ${DSERV_AGENT_SOURCE_DIR}/*.sh)
         set(DSERV_AGENT_COMPONENTS_JSON ${DSERV_AGENT_SOURCE_DIR}/components.json)
 
         add_custom_command(
@@ -375,6 +377,7 @@ if(GO_EXECUTABLE)
             DEPENDS
                 ${DSERV_AGENT_GO_FILES}
                 ${DSERV_AGENT_WEB_FILES}
+                ${DSERV_AGENT_SH_FILES}
                 ${DSERV_AGENT_COMPONENTS_JSON}
             COMMENT "Building dserv-agent for ${GOOS}/${GOARCH}"
             VERBATIM
