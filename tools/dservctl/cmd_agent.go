@@ -195,7 +195,9 @@ func runComponents(cfg *Config, args []string) int {
 		case "check":
 			return runComponentCheck(cfg, client)
 		case "update":
-			return runComponentUpdate(cfg, client)
+			return runComponentUpdateAll(cfg, client, "update")
+		case "repair":
+			return runComponentUpdateAll(cfg, client, "repair")
 		}
 	}
 
@@ -319,9 +321,12 @@ func agentLast(order []string) []string {
 	return out
 }
 
-// runComponentUpdate updates all components that have available updates,
-// installing dependencies first and the agent last.
-func runComponentUpdate(cfg *Config, client *AgentClient) int {
+// runComponentUpdateLegacy updates all components that have available
+// updates, one install request at a time, dependencies first and the agent
+// last. Only for agents without /api/update-all (see cmd_updateall.go): each
+// install runs as the agent's child and is judged done by its version
+// changing, so an agent restart mid-batch can cut it short.
+func runComponentUpdateLegacy(cfg *Config, client *AgentClient) int {
 	result, err := client.Get("/api/components")
 	if err != nil {
 		PrintError("%v", err)
