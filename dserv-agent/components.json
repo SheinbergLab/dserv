@@ -6,7 +6,7 @@
       "description": "Tcl zipfs library (shared runtime)",
       "repo": "SheinbergLab/dlsh",
       "assetPattern": "dlsh.*\\.zip$",
-      "installCmd": "mkdir -p /usr/local/dlsh && cp {file} /usr/local/dlsh/dlsh.zip && echo {version} > /usr/local/dlsh/VERSION",
+      "installCmd": "mkdir -p /usr/local/dlsh && cp {file} /usr/local/dlsh/dlsh.zip.new && mv -f /usr/local/dlsh/dlsh.zip.new /usr/local/dlsh/dlsh.zip && echo {version} > /usr/local/dlsh/VERSION",
       "versionFile": "/usr/local/dlsh/VERSION"
     },
     {

@@ -313,9 +313,16 @@ if [ ! -f /usr/local/dlsh/dlsh.zip ]; then
         DLSH_VER=$(curl -s https://api.github.com/repos/SheinbergLab/dlsh/releases/latest \
             | grep '"tag_name"' | head -1 | cut -d'"' -f4)
         mkdir -p /usr/local/dlsh
-        curl -fSL "$DLSH_URL" -o /usr/local/dlsh/dlsh.zip
-        echo "$DLSH_VER" > /usr/local/dlsh/VERSION
-        echo "Installed dlsh $DLSH_VER to /usr/local/dlsh/"
+        # Download beside it, then rename into place: an interrupted download
+        # must not leave a truncated dlsh.zip for the next start to mount.
+        if curl -fSL "$DLSH_URL" -o /usr/local/dlsh/dlsh.zip.new &&
+           mv -f /usr/local/dlsh/dlsh.zip.new /usr/local/dlsh/dlsh.zip; then
+            echo "$DLSH_VER" > /usr/local/dlsh/VERSION
+            echo "Installed dlsh $DLSH_VER to /usr/local/dlsh/"
+        else
+            rm -f /usr/local/dlsh/dlsh.zip.new
+            echo "Warning: could not download dlsh from $DLSH_URL"
+        fi
     else
         echo "Warning: could not determine dlsh download URL"
     fi

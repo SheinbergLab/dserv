@@ -1100,8 +1100,10 @@ body.solo .agent-panel {
              return Array.from(services);
 	 }
 	 
-	 // Display order is the intended update order: shared runtime first,
-	 // then the packages that depend on it. Unknown IDs fall to the end.
+	 // Display order: shared runtime first, then the packages that depend
+	 // on it. Not a required update order -- each install stops and restarts
+	 // what depends on it, so any order ends the same; dlsh first only saves
+	 // its dependents one restart on the old dlsh. Unknown IDs fall to the end.
 	 // Existing boxes may still have the old components.json order until
 	 // reprovisioned, so this sort is the source of truth for the panel.
 	 sortComponentsForDisplay(comps) {
@@ -1148,7 +1150,7 @@ body.solo .agent-panel {
 			     <button class="component-btn" onclick="app.refreshComps()">Refresh</button>
 			 </span>
                      </div>
-                     <div class="update-order-note"><strong>Update order:</strong> <strong>Update all</strong> installs everything in one step, in this order: <strong>dlsh → dserv → stim</strong>. Updating one at a time? Follow the same order.</div>
+                     <div class="update-order-note"><strong>Update all</strong> stops what it needs, installs everything in one step, and restarts it all once at the end. Updating one at a time? Any order works; updating <strong>dlsh</strong> first just spares dserv and stim2 a restart on the old dlsh.</div>
                      ${this.renderDpkgRepair(s.dpkg, uaBusy)}
                      ${this.renderUpdateAll(s.updateAll)}
                      <div id="panel-comps">${comps.length ? comps.map(c => this.renderComp(c, services)).join('') : '<div style="color:#71767b">Loading...</div>'}</div>
