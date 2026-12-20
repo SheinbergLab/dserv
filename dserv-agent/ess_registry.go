@@ -341,6 +341,9 @@ func (r *ESSRegistry) GetScript(systemID int64, protocol, scriptType string) (*E
 }
 
 func (r *ESSRegistry) SaveScript(script *ESSScript, expectedChecksum, comment string) error {
+	if err := checkContentSize(script.Filename, script.Content); err != nil {
+		return err
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -521,6 +524,9 @@ func (r *ESSRegistry) GetLib(workgroup, name, version string) (*ESSLib, error) {
 }
 
 func (r *ESSRegistry) SaveLib(lib *ESSLib) (int64, error) {
+	if err := checkContentSize(lib.Filename, lib.Content); err != nil {
+		return 0, err
+	}
 	now := time.Now()
 	lib.Checksum = computeChecksum(lib.Content)
 	lib.UpdatedAt = now

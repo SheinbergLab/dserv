@@ -190,7 +190,11 @@ func (r *ESSRegistry) handleScript(w http.ResponseWriter, req *http.Request) {
 
 	case http.MethodPut:
 		var saveReq SaveScriptRequest
+		limitSaveBody(w, req)
 		if err := json.NewDecoder(req.Body).Decode(&saveReq); err != nil {
+			if writeTooLarge(w, err) {
+				return
+			}
 			writeJSON(w, 400, map[string]string{"error": "Invalid JSON"})
 			return
 		}
@@ -232,6 +236,9 @@ func (r *ESSRegistry) handleScript(w http.ResponseWriter, req *http.Request) {
 		}
 
 		if err := r.SaveScript(script, saveReq.ExpectedChecksum, saveReq.Comment); err != nil {
+			if writeTooLarge(w, err) {
+				return
+			}
 			if strings.Contains(err.Error(), "conflict") {
 				writeJSON(w, 409, map[string]string{"error": err.Error()})
 			} else {
@@ -393,7 +400,11 @@ func (r *ESSRegistry) handleLib(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		var saveReq SaveLibRequest
+		limitSaveBody(w, req)
 		if err := json.NewDecoder(req.Body).Decode(&saveReq); err != nil {
+			if writeTooLarge(w, err) {
+				return
+			}
 			writeJSON(w, 400, map[string]string{"error": "Invalid JSON"})
 			return
 		}
@@ -413,6 +424,9 @@ func (r *ESSRegistry) handleLib(w http.ResponseWriter, req *http.Request) {
 
 		id, err := r.SaveLib(lib)
 		if err != nil {
+			if writeTooLarge(w, err) {
+				return
+			}
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
