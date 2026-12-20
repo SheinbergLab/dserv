@@ -57,6 +57,16 @@ func runSync(cfg *Config, args []string) int {
 		return 2
 	}
 
+	// --dir defaults to ".", so make sure that is the right place before
+	// anything is written (dry runs too: they create the directory).
+	guardSystem := system
+	if syncAll {
+		guardSystem = ""
+	}
+	if refuseSyncDir(dir, guardSystem) {
+		return 1
+	}
+
 	// A pull rewrites tracked files and advances the base, so the GUI's
 	// unpushed-changes badge is stale afterwards exactly as it is after a
 	// push. Once for the whole run rather than per system: the scan looks

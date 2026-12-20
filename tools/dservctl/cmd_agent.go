@@ -686,13 +686,24 @@ func formatLastSeen(secondsAgo int) string {
 	return fmt.Sprintf("%dh ago", secondsAgo/3600)
 }
 
-// requireWorkgroup ensures a workgroup is configured, printing an error if not.
+// requireWorkgroup ensures a workgroup is configured, printing an error if
+// not. With none given (-w, DSERV_WORKGROUP, ~/.dservctl) it takes the one
+// the target dserv syncs with, so a rig's own account needs no setup.
 func requireWorkgroup(cfg *Config) bool {
-	if cfg.Workgroup == "" {
-		PrintError("workgroup required (use --workgroup or set DSERV_WORKGROUP)")
-		return false
+	if cfg.Workgroup != "" {
+		return true
 	}
-	return true
+	if wg := discoverWorkgroup(cfg.Host); wg != "" {
+		cfg.Workgroup = wg
+		if cfg.Verbose {
+			fmt.Fprintf(os.Stderr, "Using workgroup %s (from dserv on %s)\n", wg, cfg.Host)
+		}
+		return true
+	}
+	PrintError("workgroup required: use --workgroup, set DSERV_WORKGROUP, or put\n" +
+		"  \"workgroup: <name>\" in ~/.dservctl (dserv on " + cfg.Host +
+		" did not say which it uses)")
+	return false
 }
 
 // requireUser ensures a user is configured.

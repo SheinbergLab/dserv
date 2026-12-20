@@ -262,6 +262,21 @@ func (cfg *Config) AgentBaseURL() string {
 	return fmt.Sprintf("http://%s:%d", cfg.Host, cfg.AgentPort)
 }
 
+// discoverWorkgroup asks dserv on host which workgroup its ESS syncs with
+// (ess/registry/workgroup, set by ess::registry_configure). "" when dserv
+// is unreachable or has none. A variable so tests can replace it.
+var discoverWorkgroup = func(host string) string {
+	resp, err := SendToDserv(host, "dservGet ess/registry/workgroup")
+	if err != nil {
+		return ""
+	}
+	resp = strings.TrimSpace(resp)
+	if resp == "" || strings.HasPrefix(resp, "!") || strings.ContainsAny(resp, " \t\n/") {
+		return ""
+	}
+	return resp
+}
+
 // RegistryBaseURL returns the base URL for the ESS registry API.
 // Uses --registry flag, DSERV_REGISTRY env, config file, or auto-discovers
 // from the ess/registry/url datapoint.
