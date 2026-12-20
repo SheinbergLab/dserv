@@ -70,7 +70,7 @@ namespace eval ess {
 }
 namespace eval scripts {}
 
-pull $sync_src ess {sync_system _scripts_registry_gone _script_filename
+pull $sync_src ess {sync_system _scripts_registry_gone _scripts_untracked _script_filename
     _base_entry_get _base_entry_set _base_entry_unset _base_decide
     _base_mark_deleted_upstream _base_restore_upstream _base_deleted_upstream
     _base_manifest_to_json _base_entries_json _json_str}
@@ -250,7 +250,26 @@ foreach pass {1 2} {
         {[llength [lsearch -all -glob $::LOG {warning *p/p_bank.tcl*scripts prune sys*}]] == 1}
     check "pass $pass: callers' keys are unchanged" \
         {[dict get $res pulled] == 0 && [dict get $res errors] eq {}}
+    check "pass $pass: the record-less file is reported as untracked" \
+        {[dict get $res untracked] eq {p/p_variants.tcl}}
+    check "pass $pass: ...with a warning naming --known" \
+        {[llength [lsearch -all -glob $::LOG {warning *p/p_variants.tcl*--known*}]] == 1}
 }
+
+# A copy orphaned by a sync from before deletedUpstream: no record at all.
+# Reported, never touched; a non-protocol dir is never looked at.
+put p/p_orphan_worldbank.tcl bank
+file mkdir [file join $SYS helpers]
+set fh [open [file join $SYS helpers loose.tcl] w]; puts -nonewline $fh x; close $fh
+set res [ess::sync_system sys]
+check "an orphaned copy (no record) is reported as untracked" \
+    {[dict get $res untracked] eq {p/p_orphan_worldbank.tcl p/p_variants.tcl}}
+check "...and left on disk with no record invented" \
+    {[file exists [file join $SYS p p_orphan_worldbank.tcl]] &&
+     ![dict exists $::MANIFEST entries p/p_orphan_worldbank.tcl] &&
+     ![dict exists $::MANIFEST deletedUpstream p/p_orphan_worldbank.tcl]}
+file delete [file join $SYS p p_orphan_worldbank.tcl]
+file delete -force [file join $SYS helpers]
 
 # ---- the manifest on disk ----------------------------------------------
 

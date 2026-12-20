@@ -768,6 +768,7 @@ namespace eval ess {
             dict set registry_seen $relkey 1
         }
         set gone [dict create prune {} edited {} vanished {}]
+        set untracked {}
         if {[dict size $registry_seen] > 0} {
             set gone [_scripts_registry_gone $sys_dir $manifest $registry_seen]
             foreach relkey [concat [dict get $gone prune] [dict get $gone edited]] {
@@ -790,6 +791,14 @@ namespace eval ess {
                 ess_warning "  $n script(s) of $system deleted from the registry but\
                     edited locally (kept): [join [dict get $gone edited] {, }]" "sync"
             }
+            set untracked [_scripts_untracked $sys_dir $manifest $registry_seen]
+            set n [llength $untracked]
+            if {$n > 0} {
+                ess_warning "  $n file(s) of $system have no sync record and are not in\
+                    the registry (left alone): [join $untracked {, }] -- if they are\
+                    copies of deleted scripts: dservctl scripts prune $system\
+                    --dir $sys_dir --known LIST" "sync"
+            }
         }
 
         if {$manifest_dirty} {
@@ -806,7 +815,8 @@ namespace eval ess {
 
         return [dict create pulled $pulled unchanged $unchanged errors $errors \
                     deleted_upstream [dict get $gone prune] \
-                    deleted_upstream_edited [dict get $gone edited]]
+                    deleted_upstream_edited [dict get $gone edited] \
+                    untracked $untracked]
     }
 
     # ── Sync shared libs ──────────────────────────────────────────────
@@ -1109,6 +1119,33 @@ namespace eval ess {
             }
         }
         return [dict create prune $prune edited $edited vanished $vanished]
+    }
+
+    # Files inside the system's protocol directories (ESS's rule: <p>/<p>.tcl
+    # exists) with no base record, live or deleted-upstream, that the
+    # registry does not list. A sync from before deletedUpstream existed
+    # dropped the record of a deleted script, leaving exactly this; so does
+    # local work not yet pushed, and with no record the two cannot be told
+    # apart. Reported only (dservctl's untrackedNotInRegistry; `dservctl
+    # scripts prune --known` prunes the ones whose content is known).
+    proc _scripts_untracked {sys_dir manifest registry_seen} {
+        set out {}
+        foreach proto_dir [lsort [glob -nocomplain -type d -directory $sys_dir *]] {
+            set proto [file tail $proto_dir]
+            if {[string match .* $proto]} continue
+            if {![file isfile [file join $proto_dir $proto.tcl]]} continue
+            foreach f [lsort [glob -nocomplain -type f -directory $proto_dir *]] {
+                set name [file tail $f]
+                if {[string match .* $name] || [string match *~ $name] ||
+                    [string match *.sw? $name]} continue
+                set relkey [file join $proto $name]
+                if {[dict exists $registry_seen $relkey]} continue
+                if {[dict exists $manifest entries $relkey]} continue
+                if {[dict exists $manifest deletedUpstream $relkey]} continue
+                lappend out $relkey
+            }
+        }
+        return $out
     }
 
     # ── Sync all systems in workgroup ─────────────────────────────────

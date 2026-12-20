@@ -1,0 +1,21 @@
+# planko/ricochet worldbank trial banks removed from the dserv.net registry
+# on 2026-12-20 (backup: ~/systems/backups/planko-worldbanks-2026-12-20/).
+#
+# Paths are relative to the planko system directory. Use with:
+#
+#   dservctl scripts prune planko --dir <tree>/planko --known planko-worldbanks-2026-12-20 --dry-run
+#
+# Only a local copy whose SHA-256 matches a line here is moved; a file that
+# differs from every listed copy is reported and kept.
+#
+# Registry copies at removal (the backup DB's ess_scripts.checksum, checked
+# against the backed-up files):
+9361faa7d5e0e20e7766ede3ef62cdeb1f301c802e54cd2428fa0a151748ef23  ricochet/ricochet_PILOT_drop23_worldbank.tcl
+930b95f02e7a2ff1c3c187608228e31893ee99a06897cf293680f68c448d26fb  ricochet/ricochet_PILOT_drop2_worldbank.tcl
+b16376d440a5c270234b6998c89ccbd514b45116ba0c9c0ad2e17bf011f1c48e  ricochet/ricochet_matched_endpoints_worldbank.tcl
+904f25ebd3b51f44f925f4871cd02a9963be338bfd6c841e84eb033d5c57c9ef  ricochet/ricochet_matched_multibounce_worldbank.tcl
+67db9529faa260e805bb0400e756092f3e977489eddbecac82ea09b5f198d3c9  ricochet/ricochet_matched_proportions_worldbank.tcl
+# An earlier PILOT_drop2 (509,634 bytes) on rigs that synced Dec 14-17. Not
+# in the backup DB (history rows of deleted scripts are removed); taken from
+# the dev Mac's copy (from-dev-mac-ricochet/ in the backup).
+0655d2b0b7f21dd554d14e4464e8498c2d6963875c3fdeda940b53570d90c6f4  ricochet/ricochet_PILOT_drop2_worldbank.tcl

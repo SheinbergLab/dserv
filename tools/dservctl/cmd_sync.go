@@ -423,9 +423,11 @@ func syncSystemInner(cfg *Config, client *AgentClient, system, dir, version stri
 			}
 		}
 		prunable := 0
-		if cands, _, err := planScriptsGone(dir, readBaseManifest(dir, cfg.Workgroup), registryKeys); err == nil {
+		dbase := readBaseManifest(dir, cfg.Workgroup)
+		if cands, _, err := planScriptsGone(dir, dbase, registryKeys); err == nil {
 			prunable = reportScriptsGone(system, dir, cands)
 		}
+		reportUntracked(system, dir, untrackedNotInRegistry(dir, dbase, registryKeys))
 		return syncResult{pulled: len(stale), unchanged: unchanged, prunable: prunable}
 	}
 
@@ -538,6 +540,9 @@ func syncSystemInner(cfg *Config, client *AgentClient, system, dir, version stri
 		}
 		prunable = reportScriptsGone(system, dir, cands)
 	}
+	// Files with no record at all (orphaned by a sync from before
+	// deletedUpstream existed, or local work): reported, never touched.
+	reportUntracked(system, dir, untrackedNotInRegistry(dir, base, registryKeys))
 
 	if baseDirty {
 		if err := writeBaseManifest(dir, base); err != nil {

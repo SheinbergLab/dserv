@@ -147,18 +147,48 @@ func deletedUpstreamKeys(m *BaseManifest, serverScripts map[string]scriptInfo, s
 // runScriptsPrune removes local scripts that were synced from the registry
 // and have since been deleted there.
 //
-//	dservctl scripts prune <system> [--dir DIR] [--dry-run] [--yes]
+//	dservctl scripts prune <system> [--dir DIR] [--known LIST] [--dry-run] [--yes]
 //
 // DIR is the system's directory, as for `dservctl sync <system> --dir`
 // (default "."). Only files unchanged since the sync are touched; they are
 // MOVED to <parent of DIR>/.scripts_pruned/<timestamp>/<system>/, not
-// deleted. Edited copies and files with no sync record are left alone.
+// deleted. Edited copies are left alone.
+//
+// A file with no sync record (orphaned by a sync from before
+// deletedUpstream existed) is only reported, unless --known names it:
+// LIST is a file of "sha256  relpath" lines, or the name of a list built
+// into dservctl (known/*.sha256). A record-less file is then moved when
+// its content matches a listed copy, and reported and kept when it
+// matches none.
 func runScriptsPrune(cfg *Config, args []string) int {
-	usage := "usage: dservctl scripts prune <system> [--dir DIR] [--dry-run] [--yes]"
+	usage := "usage: dservctl scripts prune <system> [--dir DIR] [--known LIST] [--dry-run] [--yes]"
 	system, dir := "", "."
 	dryRun, yes := false, false
+	var known knownList
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--known", "-k":
+			if i+1 >= len(args) {
+				PrintError("--known needs a list (a file, or one of: %s)", strings.Join(builtinKnownNames(), ", "))
+				return 2
+			}
+			k, err := loadKnown(args[i+1])
+			if err != nil {
+				PrintError("--known %v", err)
+				return 2
+			}
+			if known == nil {
+				known = knownList{}
+			}
+			for rel, sums := range k {
+				if known[rel] == nil {
+					known[rel] = map[string]bool{}
+				}
+				for h := range sums {
+					known[rel][h] = true
+				}
+			}
+			i++
 		case "--dir", "-d":
 			if i+1 >= len(args) {
 				PrintError("--dir needs a directory")
@@ -216,14 +246,13 @@ func runScriptsPrune(cfg *Config, args []string) int {
 
 	m := readBaseManifest(dir, cfg.Workgroup)
 	if len(m.Entries) == 0 && len(m.DeletedUpstream) == 0 {
-		fmt.Printf("No sync record (%s) in %s; nothing can be pruned safely.\n", baseManifestFile, dir)
-		return 0
+		fmt.Printf("No sync record (%s) in %s; only files a --known list vouches for can be pruned.\n", baseManifestFile, dir)
 	}
 	// A script the registry has again is no longer deleted upstream.
-	restored := false
+	mDirty := false
 	for k := range m.DeletedUpstream {
 		if registry[k] && m.restoreUpstream(k) {
-			restored = true
+			mDirty = true
 		}
 	}
 	cands, vanished, err := planScriptsGone(dir, m, registry)
@@ -233,15 +262,55 @@ func runScriptsPrune(cfg *Config, args []string) int {
 	}
 	prune, keep := splitGone(cands)
 
+	// Record-less files: pruned only by known content, otherwise reported.
+	untracked := untrackedNotInRegistry(dir, m, registry)
+	knownCands, err := planKnown(dir, untracked, known)
+	if err != nil {
+		PrintError("%v", err)
+		return 1
+	}
+	knownPrune, knownKeep := splitGone(knownCands)
+	prune = append(prune, knownPrune...)
+	sort.Strings(prune)
+	listed := map[string]bool{}
+	for _, c := range knownCands {
+		listed[c.filename] = true
+	}
+	var unknown []string
+	for _, f := range untracked {
+		if !listed[f] {
+			unknown = append(unknown, f)
+		}
+	}
+
 	if len(keep) > 0 {
 		fmt.Printf("Kept, deleted from the registry but edited locally (%d):\n", len(keep))
 		for _, f := range keep {
 			fmt.Printf("  ! %s\n", f)
 		}
 	}
+	if len(knownKeep) > 0 {
+		fmt.Printf("Kept, no sync record and matches no copy in the known list (%d):\n", len(knownKeep))
+		for _, f := range knownKeep {
+			fmt.Printf("  ! %s\n", f)
+		}
+	}
+	if len(unknown) > 0 {
+		fmt.Printf("Left alone, no sync record and not in the registry (%d):\n", len(unknown))
+		for _, f := range unknown {
+			fmt.Printf("  ? %s\n", f)
+		}
+		if known == nil {
+			fmt.Printf("  (copies of deleted scripts can be pruned by content with --known LIST; built-in: %s)\n",
+				strings.Join(builtinKnownNames(), ", "))
+		}
+	}
 	if len(prune) == 0 {
 		fmt.Println("Nothing to prune.")
-		if !dryRun && (restored || recordScriptsGone(m, cands, vanished)) {
+		if recordScriptsGone(m, cands, vanished) {
+			mDirty = true
+		}
+		if !dryRun && mDirty {
 			if err := writeBaseManifest(dir, m); err != nil {
 				PrintError("updating %s: %v", baseManifestPath(dir), err)
 				return 1
@@ -279,7 +348,9 @@ func runScriptsPrune(cfg *Config, args []string) int {
 
 	// Edited copies stay, recorded as deleted upstream so push --add keeps
 	// leaving them alone; vanished records go.
-	recordScriptsGone(m, cands, vanished)
+	if recordScriptsGone(m, cands, vanished) {
+		mDirty = true
+	}
 
 	moved, errors := 0, 0
 	for _, f := range prune {
@@ -295,7 +366,10 @@ func runScriptsPrune(cfg *Config, args []string) int {
 			errors++
 			continue
 		}
-		m.unset(f)
+		if _, recorded := m.goneChecksum(f); recorded {
+			m.unset(f)
+			mDirty = true
+		}
 		moved++
 		// A protocol directory the prune emptied goes too (Remove refuses
 		// a non-empty one, and never reaches the system dir itself).
@@ -303,9 +377,12 @@ func runScriptsPrune(cfg *Config, args []string) int {
 			os.Remove(sub)
 		}
 	}
-	if err := writeBaseManifest(dir, m); err != nil {
-		PrintError("updating %s: %v", baseManifestPath(dir), err)
-		errors++
+	// Never create a manifest where there was none (a known-only prune).
+	if mDirty {
+		if err := writeBaseManifest(dir, m); err != nil {
+			PrintError("updating %s: %v", baseManifestPath(dir), err)
+			errors++
+		}
 	}
 
 	fmt.Printf("Pruned %d", moved)

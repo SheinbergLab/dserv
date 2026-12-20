@@ -127,6 +127,7 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, "  dservctl libs delete -n --match 'old_*'       Preview deleting libs from the registry\n")
 	fmt.Fprintf(os.Stderr, "  dservctl libs prune -n --dir ./lib            Preview removing local copies of deleted libs\n")
 	fmt.Fprintf(os.Stderr, "  dservctl scripts prune planko -n --dir ./planko  Preview removing local copies of deleted scripts\n")
+	fmt.Fprintf(os.Stderr, "  dservctl scripts prune planko -n --dir ./planko --known planko-worldbanks-2026-12-20  ...incl. record-less known copies\n")
 	fmt.Fprintf(os.Stderr, "  dservctl users list                           List users in current workgroup\n")
 	fmt.Fprintf(os.Stderr, "  dservctl users add alice --name \"Alice X\" --role admin   Add a user\n")
 	fmt.Fprintf(os.Stderr, "  dservctl sandbox create sys mybranch          Create sandbox\n")

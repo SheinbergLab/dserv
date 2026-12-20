@@ -427,3 +427,206 @@ func TestPushAddEndToEnd(t *testing.T) {
 		}
 	})
 }
+
+// ---- record-less files and --known ------------------------------------
+
+func captureStdout(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan string)
+	go func() {
+		var b strings.Builder
+		buf := make([]byte, 4096)
+		for {
+			n, err := r.Read(buf)
+			b.Write(buf[:n])
+			if err != nil {
+				break
+			}
+		}
+		done <- b.String()
+	}()
+	f()
+	w.Close()
+	os.Stdout = old
+	return <-done
+}
+
+func writeKnown(t *testing.T, lines ...string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "known.sha256")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// orphanDir is scriptsDir plus files a pre-deletedUpstream sync orphaned
+// (no record anywhere):
+//
+//	p/p_wb.tcl      content matches the known list          -> prune with --known
+//	p/p_wb_mod.tcl  listed, content matches no listed copy  -> kept, reported
+//	q/q_loose.tcl   q/ is not a protocol (no q/q.tcl)        -> never considered
+func orphanDir(t *testing.T) (root, dir, known string) {
+	root, dir = scriptsDir(t)
+	os.WriteFile(filepath.Join(dir, "p", "p_wb.tcl"), []byte("wb"), 0644)
+	os.WriteFile(filepath.Join(dir, "p", "p_wb_mod.tcl"), []byte("changed"), 0644)
+	os.WriteFile(filepath.Join(dir, "q", "q_loose.tcl"), []byte("loose"), 0644)
+	known = writeKnown(t,
+		"# a comment",
+		sum("wb")+"  p/p_wb.tcl",
+		sum("orig")+"  p/p_wb_mod.tcl",
+		sum("p")+"  p/p.tcl", // in the registry: never pruned
+	)
+	return root, dir, known
+}
+
+func TestParseKnown(t *testing.T) {
+	k, err := parseKnown(strings.NewReader("# c\n\n" + sum("a") + "  p/a.tcl\n" + strings.ToUpper(sum("b")) + " *p/a.tcl\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k["p/a.tcl"][sum("a")] || !k["p/a.tcl"][sum("b")] || len(k) != 1 {
+		t.Errorf("parsed %v", k)
+	}
+	for _, bad := range []string{
+		"deadbeef  p/a.tcl",       // not a full SHA-256
+		sum("a") + "  ../a.tcl",   // outside the system dir
+		sum("a") + "  /etc/a.tcl", // absolute
+		sum("a"),                  // no path
+		"# only comments\n",       // empty list
+	} {
+		if _, err := parseKnown(strings.NewReader(bad)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestBuiltinWorldbankList(t *testing.T) {
+	for _, spec := range []string{"planko-worldbanks-2026-12-20", "planko-worldbanks-2026-12-20.sha256"} {
+		k, err := loadKnown(spec)
+		if err != nil {
+			t.Fatalf("%s: %v", spec, err)
+		}
+		if len(k) != 5 {
+			t.Errorf("%s: %d paths, want 5", spec, len(k))
+		}
+		drop2 := k["ricochet/ricochet_PILOT_drop2_worldbank.tcl"]
+		if !drop2["930b95f02e7a2ff1c3c187608228e31893ee99a06897cf293680f68c448d26fb"] ||
+			!drop2["0655d2b0b7f21dd554d14e4464e8498c2d6963875c3fdeda940b53570d90c6f4"] {
+			t.Errorf("PILOT_drop2 should list both copies: %v", drop2)
+		}
+	}
+	if _, err := loadKnown("no-such-list"); err == nil || !strings.Contains(err.Error(), "planko-worldbanks-2026-12-20") {
+		t.Errorf("an unknown list should fail naming the built-in ones: %v", err)
+	}
+}
+
+func TestUntrackedNotInRegistry(t *testing.T) {
+	_, dir, _ := orphanDir(t)
+	m := readBaseManifest(dir, "wg")
+	got := untrackedNotInRegistry(dir, m, map[string]bool{"sys.tcl": true, "p/p.tcl": true})
+	want := []string{"p/p_handmade.tcl", "p/p_wb.tcl", "p/p_wb_mod.tcl"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("untracked = %v, want %v", got, want)
+	}
+}
+
+func TestSyncReportsUntracked(t *testing.T) {
+	_, dir, _ := orphanDir(t)
+	out := captureStdout(t, func() { syncSys(t, &scriptRegistry{scripts: liveScripts()}, dir) })
+	if !strings.Contains(out, "3 file(s)") || !strings.Contains(out, "p/p_wb.tcl") || !strings.Contains(out, "--known") {
+		t.Errorf("sync did not report the record-less files:\n%s", out)
+	}
+	if strings.Contains(out, "q_loose") {
+		t.Errorf("sync reported a file outside a protocol dir:\n%s", out)
+	}
+	for _, p := range []string{"p/p_wb.tcl", "p/p_wb_mod.tcl", "p/p_handmade.tcl"} {
+		if !exists(filepath.Join(dir, p)) {
+			t.Errorf("sync removed %s", p)
+		}
+	}
+	m := readBaseManifest(dir, "wg")
+	if _, ok := m.goneChecksum("p/p_wb.tcl"); ok {
+		t.Error("sync invented a record for a record-less file")
+	}
+}
+
+func TestScriptsPruneKnown(t *testing.T) {
+	reg := func() *scriptRegistry { return &scriptRegistry{scripts: liveScripts()} }
+
+	t.Run("without --known record-less files are only reported", func(t *testing.T) {
+		_, dir, _ := orphanDir(t)
+		var rc int
+		out := captureStdout(t, func() { rc = runScriptsPruneT(t, reg(), false, "", "sys", "--dir", dir, "--yes") })
+		if rc != 0 {
+			t.Fatalf("rc=%d", rc)
+		}
+		if !exists(filepath.Join(dir, "p", "p_wb.tcl")) {
+			t.Error("pruned a record-less file without --known")
+		}
+		if !strings.Contains(out, "? p/p_wb.tcl") {
+			t.Errorf("record-less file not reported:\n%s", out)
+		}
+	})
+	t.Run("--known moves matching copies only", func(t *testing.T) {
+		root, dir, known := orphanDir(t)
+		var rc int
+		out := captureStdout(t, func() { rc = runScriptsPruneT(t, reg(), false, "", "sys", "--dir", dir, "--known", known, "--yes") })
+		if rc != 0 {
+			t.Fatalf("rc=%d\n%s", rc, out)
+		}
+		if exists(filepath.Join(dir, "p", "p_wb.tcl")) {
+			t.Error("the known copy was not pruned")
+		}
+		if m, _ := filepath.Glob(filepath.Join(root, ".scripts_pruned", "*", "sys", "p", "p_wb.tcl")); len(m) != 1 {
+			t.Errorf("p_wb.tcl not under .scripts_pruned: %v", m)
+		}
+		for _, p := range []string{"p/p_wb_mod.tcl", "p/p.tcl", "p/p_handmade.tcl", "q/q_loose.tcl"} {
+			if !exists(filepath.Join(dir, p)) {
+				t.Errorf("%s was removed", p)
+			}
+		}
+		if !strings.Contains(out, "! p/p_wb_mod.tcl") {
+			t.Errorf("the non-matching listed file was not reported as kept:\n%s", out)
+		}
+		// The record-based prune still happens alongside.
+		if exists(filepath.Join(dir, "p", "p_gone.tcl")) {
+			t.Error("the recorded unchanged copy was not pruned")
+		}
+	})
+	t.Run("--known dry run moves nothing", func(t *testing.T) {
+		_, dir, known := orphanDir(t)
+		captureStdout(t, func() { runScriptsPruneT(t, reg(), false, "", "sys", "--dir", dir, "--known", known, "--dry-run") })
+		if !exists(filepath.Join(dir, "p", "p_wb.tcl")) {
+			t.Error("dry run moved a file")
+		}
+	})
+	t.Run("--known on a tree with no manifest creates none", func(t *testing.T) {
+		_, dir, known := orphanDir(t)
+		os.Remove(baseManifestPath(dir))
+		var rc int
+		captureStdout(t, func() { rc = runScriptsPruneT(t, reg(), false, "", "sys", "--dir", dir, "--known", known, "--yes") })
+		if rc != 0 || exists(filepath.Join(dir, "p", "p_wb.tcl")) {
+			t.Fatalf("rc=%d, known copy present=%v", rc, exists(filepath.Join(dir, "p", "p_wb.tcl")))
+		}
+		if exists(baseManifestPath(dir)) {
+			t.Error("a known-only prune created a manifest")
+		}
+		// With no records, the record-based candidates are just untracked.
+		if !exists(filepath.Join(dir, "p", "p_gone.tcl")) {
+			t.Error("pruned a file nothing vouched for")
+		}
+	})
+	t.Run("a bad --known list is a usage error", func(t *testing.T) {
+		_, dir, _ := orphanDir(t)
+		if rc := runScriptsPruneT(t, reg(), false, "", "sys", "--dir", dir, "--known", writeKnown(t, "nonsense")); rc != 2 {
+			t.Errorf("rc=%d", rc)
+		}
+	})
+}
