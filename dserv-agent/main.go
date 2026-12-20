@@ -219,8 +219,10 @@ type BoxIdentity struct {
 	Workgroup   string `json:"workgroup,omitempty"`
 	Registry    string `json:"registry,omitempty"`
 	Role        string `json:"role,omitempty"`
-	TimeRole    string `json:"timeRole,omitempty"` // declared, with argument: "client eth0"
-	Mirror      string `json:"mirror,omitempty"`   // stim_mode "mirror": the rig whose display it shows
+	TimeRole    string `json:"timeRole,omitempty"`   // declared, with argument: "client eth0"
+	Mirror      string `json:"mirror,omitempty"`     // stim_mode "mirror": the rig whose display it shows
+	DeskOutput  string `json:"deskOutput,omitempty"` // stim_mode "dualhead": the desktop's output
+	StimOutput  string `json:"stimOutput,omitempty"` // stim_mode "dualhead": stim2's output
 	Provisioned string `json:"provisioned,omitempty"`
 }
 
@@ -1407,6 +1409,10 @@ func readBoxIdentity(path string) *BoxIdentity {
 			id.TimeRole = val
 		case "mirror":
 			id.Mirror = val
+		case "desk_output":
+			id.DeskOutput = val
+		case "stim_output":
+			id.StimOutput = val
 		case "provisioned":
 			id.Provisioned = val
 		default:

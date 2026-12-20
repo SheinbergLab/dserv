@@ -29,6 +29,11 @@ import (
 // interpolated into the script, so nothing that could quote or expand.
 var mirrorRigRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$`)
 
+// outputNameRe: a display output as Xorg's modesetting driver names it
+// (DP-1, HDMI-1, eDP-1, DisplayPort-0) for ?desk= and ?stim=. Interpolated
+// into the script, so letters, digits and '-' only.
+var outputNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]{0,31}$`)
+
 // BootstrapProfile defines a named set of components to install
 type BootstrapProfile struct {
 	Name        string   `json:"name"`
@@ -44,8 +49,11 @@ type BootstrapProfile struct {
 	// stim2.service disabled, the mirror's two units (stim2's
 	// tools/mirror/systemd) in its place, following the rig named by
 	// ?mirror=HOST. "headless" means stim2 is there to render trial clips
-	// (a server): stim2.service disabled, nothing in its place. Empty means
-	// the cage default, fullscreen via systemd.
+	// (a server): stim2.service disabled, nothing in its place. "dualhead"
+	// means one GPU driving two monitors: stim2.service stays enabled, and
+	// stim2's tools/dualhead/install-dualhead.sh splits its X server into a
+	// desktop screen and a stim2 screen on the outputs named by ?desk= and
+	// ?stim=. Empty means the cage default, fullscreen via systemd.
 	StimMode string `json:"stimMode,omitempty"`
 
 	// Scripts means the box's ESS systems tree BELONGS to the registry: the
@@ -82,6 +90,8 @@ type BootstrapConfig struct {
 	StimMode         string // "" = cage default (fullscreen service); "windowed" = dev
 	TimeRole         string // ?time_role= seed for TIME_ROLE; whitelist-validated
 	MirrorRig        string // ?mirror= seed for MIRROR_RIG (a host); validated
+	DeskOutput       string // ?desk= seed for DUALHEAD_DESK (an output name); validated
+	StimOutput       string // ?stim= seed for DUALHEAD_STIM (an output name); validated
 	SyncScripts      bool   // the profile syncs scripts by default (BootstrapProfile.Scripts)
 	AllowReboot      bool   // panel reboot on by default (BootstrapProfile.AllowReboot)
 
@@ -209,6 +219,19 @@ var defaultProfiles = []BootstrapProfile{
 		Components:  []string{"dserv", "dlsh", "stim2", "dlsh-interp"},
 		StimMode:    "mirror",
 		Scripts:     true,
+	},
+	{
+		// One box, one GPU, two monitors on a desk: a desktop with a browser
+		// on ess_control.html, and stim2 alone and fullscreen on the other
+		// monitor (stim2's docs/dualhead.md). Components as incage; the
+		// outputs are not components but ?desk=OUTPUT&stim=OUTPUT (or
+		// --desk/--stim), and a re-run without them keeps the ones the box
+		// already has. amd64 (Xorg) only.
+		Name:        "deskrig",
+		Title:       "Desk rig (two monitors)",
+		Description: "Desk rig: dserv + stim2 + dlsh; desktop on one monitor, stim2 fullscreen on the other (amd64; ?desk=OUTPUT&stim=OUTPUT)",
+		Components:  []string{"dserv", "stim2", "dlsh", "dlsh-interp"},
+		StimMode:    "dualhead",
 	},
 	{
 		Name:        "minimal",
@@ -465,6 +488,12 @@ TIME_ROLE="{{.TimeRole}}"
 # either keeps the rig the box already follows (box.conf, else
 # /etc/default/stim2-mirror).
 MIRROR_RIG="{{.MirrorRig}}"
+# A dual-head desk rig's two monitors (stim_mode "dualhead"), as Xorg's
+# modesetting driver names the outputs (DP-1, HDMI-1). Seeded from ?desk= and
+# ?stim= (validated by the registry); --desk/--stim override; a re-run without
+# them keeps the box's own (box.conf, else /etc/default/stim2-dualhead).
+DUALHEAD_DESK="{{.DeskOutput}}"
+DUALHEAD_STIM="{{.StimOutput}}"
 WORKGROUP="${DEFAULT_WORKGROUP}"
 WORKGROUP_EXPLICIT=false
 SYSTEMS_PATH=""
@@ -491,6 +520,8 @@ while [[ $# -gt 0 ]]; do
         --role)        ROLE="$2"; shift 2 ;;
         --time-role)   TIME_ROLE="$2"; shift 2 ;;
         --mirror)      MIRROR_RIG="$2"; shift 2 ;;
+        --desk)        DUALHEAD_DESK="$2"; shift 2 ;;
+        --stim)        DUALHEAD_STIM="$2"; shift 2 ;;
         --workgroup)   WORKGROUP="$2"; WORKGROUP_EXPLICIT=true; shift 2 ;;
         --systems-path) SYSTEMS_PATH="$2"; SYSTEMS_PATH_EXPLICIT=true; shift 2 ;;
         --user)        ESS_USER_ARG="$2"; shift 2 ;;
@@ -527,6 +558,10 @@ while [[ $# -gt 0 ]]; do
             echo "  --mirror HOST        mirror/companion: the rig (its dserv host) whose"
             echo "                       display this box shows (also ?mirror=HOST;"
             echo "                       re-runs keep the rig already set)"
+            echo "  --desk OUTPUT        deskrig: the desktop monitor's output, e.g. DP-1"
+            echo "  --stim OUTPUT        deskrig: stim2's monitor's output, e.g. HDMI-1"
+            echo "                       (also ?desk=&stim=; re-runs keep the outputs"
+            echo "                       already set; run without them to list them)"
             echo "  --workgroup NAME     Workgroup name. Given, it is DECLARED on the box"
             echo "                       (local/rig.tcl), updating any earlier answer."
             echo "                       Without it the box keeps its own; a box with"
@@ -575,6 +610,8 @@ while [[ $# -gt 0 ]]; do
             echo "  companion Compute host + live mirror beside a rig (?mirror=RIG;"
             echo "            syncs the workgroup's scripts; point the rig's"
             echo "            ess compute_host at this box)"
+            echo "  deskrig   Desk rig: desktop + stim2 on two monitors of one box"
+            echo "            (amd64; ?desk=OUTPUT&stim=OUTPUT)"
             echo "  minimal   Minimal install (dserv + dlsh)"
             echo ""
             echo "Add-ons (set via URL, e.g. /setup?profile=server&with=stim2-render):"
@@ -842,6 +879,17 @@ MIRROR_DEFAULTS="/etc/default/stim2-mirror"
 # since cage segfaults on that GL stack, and the mirror has no Weston unit.
 MIRROR_MALI_PATHS="/dev/mali0 /usr/lib/libmali.so.0"
 
+# A dual-head desk rig (stim_mode "dualhead"), shipped in stim2's
+# tools/dualhead: install-dualhead.sh turns the packaged stim2.service into
+# two X screens of one server (desktop + stim2). It owns the files below;
+# the bootstrap only reads them, and removes the two that make the box
+# dual-head when a box it set up that way is retyped to something else.
+DUALHEAD_TOOLS="/usr/local/stim2/tools/dualhead"
+DUALHEAD_DEFAULTS="/etc/default/stim2-dualhead"
+DUALHEAD_XCONF="/etc/X11/xorg.conf.d/20-stim2-dualhead.conf"
+DUALHEAD_DROPIN="/etc/systemd/system/stim2.service.d/dualhead.conf"
+DUALHEAD_SKIP=false
+
 has_component() {
     echo "$COMPONENTS_JSON" | jq -e --arg id "$1" \
         '.components[] | select(.id == $id)' &>/dev/null
@@ -1018,6 +1066,8 @@ check_root() {
             [[ -n "$ROLE" ]]      && fwd+=(--role "$ROLE")
             [[ -n "$TIME_ROLE" ]] && fwd+=(--time-role "$TIME_ROLE")
             [[ -n "$MIRROR_RIG" ]] && fwd+=(--mirror "$MIRROR_RIG")
+            [[ -n "$DUALHEAD_DESK" ]] && fwd+=(--desk "$DUALHEAD_DESK")
+            [[ -n "$DUALHEAD_STIM" ]] && fwd+=(--stim "$DUALHEAD_STIM")
             # Only when EXPLICIT: the variable always holds the template
             # default, and forwarding that unconditionally would make the
             # root re-run treat it as an operator declaration (which now
@@ -1790,6 +1840,146 @@ step_stim_mirror() {
     ok "mirror of ${MIRROR_RIG}: journalctl -fu ${MIRROR_DRIVER_SVC}"
 }
 
+# Settle a desk rig's two outputs before anything is installed, as
+# check_mirror does a mirror's rig. With none named anywhere the box is still
+# provisioned (stim2 on one screen) and step_stim_dualhead says how to finish;
+# half a pair, or a name that is not an output name, stops here.
+check_dualhead() {
+    [[ "$STIM_MODE" == "dualhead" ]] || return 0
+
+    local arch
+    arch=$(dpkg --print-architecture 2>/dev/null || true)
+    if [[ "$arch" != amd64 ]]; then
+        fail "The ${PROFILE} profile needs an amd64 box with Xorg (two X screens of one GPU); this one is ${arch:-unknown}"
+    fi
+
+    if [[ -z "$DUALHEAD_DESK" || -z "$DUALHEAD_STIM" ]]; then
+        # A re-run keeps the box's own outputs: box.conf, else the settings
+        # of a dual-head install-dualhead.sh finished by hand (its X config
+        # is there; a failed run leaves only the seeded defaults).
+        local prev="${DSERV_BOX_CONF:-/etc/dserv-agent/box.conf}" d="" s="" kept=false
+        if [[ -f "$prev" ]]; then
+            d=$(sed -n 's/^desk_output=//p' "$prev" | head -1)
+            s=$(sed -n 's/^stim_output=//p' "$prev" | head -1)
+        fi
+        if [[ -z "$d" && -z "$s" && -f "$DUALHEAD_DEFAULTS" && -f "$DUALHEAD_XCONF" ]]; then
+            d=$(sed -n 's/^DESK_OUTPUT=//p' "$DUALHEAD_DEFAULTS" | head -1)
+            s=$(sed -n 's/^STIM_OUTPUT=//p' "$DUALHEAD_DEFAULTS" | head -1)
+        fi
+        if [[ -z "$DUALHEAD_DESK" && -n "$d" ]]; then DUALHEAD_DESK="$d"; kept=true; fi
+        if [[ -z "$DUALHEAD_STIM" && -n "$s" ]]; then DUALHEAD_STIM="$s"; kept=true; fi
+        if $kept; then
+            info "Preserving dual-head outputs: desk ${DUALHEAD_DESK:-?}, stim ${DUALHEAD_STIM:-?} (pass --desk/--stim to change them)"
+        fi
+    fi
+
+    if [[ -z "$DUALHEAD_DESK" && -z "$DUALHEAD_STIM" ]]; then
+        DUALHEAD_SKIP=true
+        warn "No outputs named for the two monitors (?desk=&stim= or --desk/--stim):"
+        warn "  provisioning goes on with stim2 on one screen; the outputs are listed at the end"
+        return 0
+    fi
+    if [[ -z "$DUALHEAD_DESK" || -z "$DUALHEAD_STIM" ]]; then
+        fail "Name both monitors' outputs, --desk OUTPUT --stim OUTPUT (have desk '${DUALHEAD_DESK}', stim '${DUALHEAD_STIM}')"
+    fi
+    local o
+    for o in "$DUALHEAD_DESK" "$DUALHEAD_STIM"; do
+        if [[ ! "$o" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
+            fail "--desk/--stim want an output name such as DP-1 or HDMI-1, not '${o}'"
+        fi
+    done
+    if [[ "$DUALHEAD_DESK" == "$DUALHEAD_STIM" ]]; then
+        fail "--desk and --stim must be different outputs (both are ${DUALHEAD_DESK})"
+    fi
+    ok "Two monitors: desktop on ${DUALHEAD_DESK}, stim2 on ${DUALHEAD_STIM}"
+}
+
+# The box's display outputs, in the modesetting driver's names (the kernel's
+# HDMI-A-1 is the driver's HDMI-1), for picking --desk and --stim.
+dualhead_list_outputs() {
+    local c name
+    for c in /sys/class/drm/card[0-9]*-*; do
+        [[ -f "$c/status" ]] || continue
+        name=${c##*/}
+        name=${name#card*-}
+        name=${name/#HDMI-[AB]-/HDMI-}
+        printf '        %-10s %s\n' "$name" "$(cat "$c/status" 2>/dev/null)"
+    done
+}
+
+# A desk rig: stim2's own installer makes stim2.service two X screens of one
+# server. Runs before the windowed, mirror and headless steps: taking a
+# dual-head away restarts stim2.service, and those steps then turn it off
+# where the new class has no use for it.
+step_stim_dualhead() {
+    local prev="${DSERV_BOX_CONF:-/etc/dserv-agent/box.conf}"
+    if [[ "$STIM_MODE" != "dualhead" ]]; then
+        # The reverse reclassification, as for the mirror -- but only on a
+        # box the bootstrap made a desk rig. A dual-head set up by hand on an
+        # incage box is the site's, and an incage re-run that only updates
+        # components must not take it down.
+        [[ -f "$DUALHEAD_XCONF" || -f "$DUALHEAD_DROPIN" ]] || return 0
+        if [[ -f "$prev" ]] && grep -qx 'stim_mode=dualhead' "$prev"; then
+            warn "Removing the two-monitor setup: this box is no longer a desk rig"
+            if [[ -f "${DUALHEAD_TOOLS}/install-dualhead.sh" ]]; then
+                run sh "${DUALHEAD_TOOLS}/install-dualhead.sh" --remove || \
+                    warn "  could not remove it; do it by hand: sudo sh ${DUALHEAD_TOOLS}/install-dualhead.sh --remove"
+            else
+                run rm -f "$DUALHEAD_XCONF" "$DUALHEAD_DROPIN"
+                run systemctl daemon-reload
+            fi
+        else
+            info "Two-monitor (dual-head) setup found, set up by hand: kept."
+            info "  ?profile=deskrig manages it; ${DUALHEAD_TOOLS}/install-dualhead.sh --remove takes it away"
+        fi
+        return 0
+    fi
+    has_component "$STIM_COMPONENT_ID" || return 0
+
+    if $DUALHEAD_SKIP; then
+        warn "No outputs named for the two monitors, so stim2 runs on one screen for now."
+        warn "  This box's outputs:"
+        dualhead_list_outputs
+        warn "  Finish with: curl -sSL \"${REGISTRY_URL}/setup?profile=${PROFILE}&desk=OUTPUT&stim=OUTPUT\" | bash"
+        return 0
+    fi
+    if [[ ! -f "${DUALHEAD_TOOLS}/install-dualhead.sh" ]] && ! $DRY_RUN; then
+        warn "stim2 has no ${DUALHEAD_TOOLS}: it needs a newer stim2 (--reinstall after updating)."
+        warn "  stim2 runs on one screen for now."
+        return 0
+    fi
+
+    info "Setting up the two monitors: desktop on ${DUALHEAD_DESK}, stim2 on ${DUALHEAD_STIM}..."
+    # The desktop runs as the box's developer: the user who owns the ESS
+    # tree (resolve_ess_user, as the script sync uses), so the browser
+    # profile and anything a terminal there makes are theirs. An account
+    # that does not exist (the 'lab' fallback on a box with none, as in a
+    # panel retype) is not passed, and the installer keeps the user it has.
+    local -a args=(--desk "$DUALHEAD_DESK" --stim "$DUALHEAD_STIM")
+    local desk_user
+    desk_user=$(resolve_ess_user)
+    if [[ -n "$desk_user" ]] && id "$desk_user" &>/dev/null; then
+        args+=(--desk-user "$desk_user")
+    fi
+    if $DRY_RUN; then
+        info "[dry-run] sh ${DUALHEAD_TOOLS}/install-dualhead.sh ${args[*]}"
+        return 0
+    fi
+    # Its output is short and says what the box has (the outputs it found,
+    # and why it refused if it did), so it is shown, not only logged. It
+    # installs the desktop's packages and restarts stim2.service.
+    local out rc=0
+    out=$(sh "${DUALHEAD_TOOLS}/install-dualhead.sh" "${args[@]}" 2>&1) || rc=$?
+    echo "$out" >> "$LOG_FILE"
+    echo "$out" | sed 's/^/        /'
+    if [[ $rc -eq 0 ]]; then
+        ok "two monitors: desktop on ${DUALHEAD_DESK}, stim2 on ${DUALHEAD_STIM} (check: sh ${DUALHEAD_TOOLS}/check-dualhead.sh)"
+    else
+        warn "The two-monitor setup did not complete (its output above says why); stim2 is left on one screen."
+        warn "  Fix it and re-run with --desk OUTPUT --stim OUTPUT"
+    fi
+}
+
 step_configure_dserv() {
     if ! has_component dserv; then
         info "No dserv in profile ${PROFILE} — skipping dserv config"
@@ -1947,10 +2137,43 @@ step_sync_scripts() {
         return
     fi
 
-    run curl -sSL -o "$zip_file" "$export_url"
+    # step_prerequisites installs unzip, but --scripts-only skips that step
+    # and an install can fail, and on a minimal image this was the second way
+    # this step took the run down with it -- an unguarded command substitution
+    # under errexit. Skip the sync rather than abort: scripts are recoverable
+    # from the panel, an unregistered box is not.
+    if ! command -v unzip &>/dev/null; then
+        warn "unzip is not installed — skipping script sync (apt install unzip, then re-run)"
+        return
+    fi
 
-    if [[ ! -f "$zip_file" ]] || [[ ! -s "$zip_file" ]]; then
-        warn "Empty or missing export zip, skipping script sync"
+    # Checked, retried, and tested whole before anything is unpacked. run()
+    # sends curl's error to the log only, and --scripts-only runs this step
+    # bare under errexit: a transfer cut short (curl 56, a TLS read error, on
+    # the MeLE 2026-12-20) ended the run right here with nothing on the
+    # console. -f makes an HTTP error a failure rather than a body to unzip;
+    # unzip -t catches a truncated zip that curl did not report.
+    if $DRY_RUN; then
+        info "[dry-run] download ${export_url} and unpack it into ${sys_root}/ess"
+        return
+    fi
+    local try fetched=false
+    for try in 1 2 3; do
+        rm -f "$zip_file"
+        if run curl -fsSL -o "$zip_file" "$export_url" && [[ -s "$zip_file" ]] \
+           && unzip -tqq "$zip_file" &>/dev/null; then
+            fetched=true
+            break
+        fi
+        if [[ $try -lt 3 ]]; then
+            warn "Scripts download incomplete (try ${try}/3), retrying..."
+            sleep 2
+        fi
+    done
+    if ! $fetched; then
+        rm -f "$zip_file"
+        warn "Could not download the workgroup's scripts (curl's error is in ${LOG_FILE}); the tree is unchanged"
+        warn "  re-run with --scripts-only to try again"
         return
     fi
 
@@ -1974,20 +2197,26 @@ step_sync_scripts() {
         warn "Overwriting ${existing} existing scripts in ${dest} (the registry copy wins; push local work first)"
     fi
 
+    # dserv runs as root but the ess user keeps ownership of their tree.
+    # The group is LOOKED UP, not assumed to match the user name: that is a
+    # Debian useradd convention, not a rule. On macOS the primary group is
+    # staff, so "sheinb:sheinb" fails -- and the || true made that silent,
+    # leaving a whole workgroup's tree root-owned inside someone's home.
+    local ess_group
+    ess_group=$(id -gn "$ess_user" 2>/dev/null || echo "$ess_user")
+
     run mkdir -p "$dest"
-    # step_prerequisites installs unzip, but --scripts-only skips that step
-    # and an install can fail, and on a minimal image this was the second way
-    # this step took the run down with it -- an unguarded command substitution
-    # under errexit. Skip the sync rather than abort: scripts are recoverable
-    # from the panel, an unregistered box is not.
-    if ! command -v unzip &>/dev/null; then
-        warn "unzip is not installed — skipping script sync (apt install unzip, then re-run)"
+    local zip_list
+    zip_list=$(unzip -Z1 "$zip_file" 2>/dev/null) || zip_list=""
+    if ! run unzip -o "$zip_file" -d "$dest"; then
+        # Part of the tree may be unpacked, as root: hand it back before
+        # saying so, rather than leaving root-owned files in their home.
         rm -f "$zip_file"
+        run chown -R "${ess_user}:${ess_group}" "$dest" || true
+        warn "Unpacking the workgroup's scripts failed (see ${LOG_FILE}); the tree may be partly updated"
+        warn "  re-run with --scripts-only to finish it"
         return
     fi
-    local zip_list
-    zip_list=$(unzip -Z1 "$zip_file")
-    run unzip -o "$zip_file" -d "$dest"
     rm -f "$zip_file"
 
     # Provisioning treats the registry as the whole truth for this tree:
@@ -2018,13 +2247,6 @@ step_sync_scripts() {
         info "Quarantined ${n_quarantined} unknown script(s) to ${trash}"
     fi
 
-    # dserv runs as root but the ess user keeps ownership of their tree.
-    # The group is LOOKED UP, not assumed to match the user name: that is a
-    # Debian useradd convention, not a rule. On macOS the primary group is
-    # staff, so "sheinb:sheinb" fails -- and the || true made that silent,
-    # leaving a whole workgroup's tree root-owned inside someone's home.
-    local ess_group
-    ess_group=$(id -gn "$ess_user" 2>/dev/null || echo "$ess_user")
     if ! run chown -R "${ess_user}:${ess_group}" "$dest"; then
         warn "Could not chown ${dest} to ${ess_user}:${ess_group} — fix ownership by hand"
     fi
@@ -2171,6 +2393,12 @@ step_record_identity() {
     # Only a mirror box follows a rig; check_mirror has settled which.
     local mirror_rig=""
     [[ "$STIM_MODE" == "mirror" ]] && mirror_rig="$MIRROR_RIG"
+    # Only a desk rig has two monitors; check_dualhead has settled which.
+    local desk_output="" stim_output=""
+    if [[ "$STIM_MODE" == "dualhead" ]]; then
+        desk_output="$DUALHEAD_DESK"
+        stim_output="$DUALHEAD_STIM"
+    fi
     write_file /etc/dserv-agent/box.conf <<EOF
 # Declared identity for this box -- written by the dserv bootstrap.
 # Retype: curl -sSL ${REGISTRY_URL}/setup?profile=<name> | bash
@@ -2179,7 +2407,8 @@ step_record_identity() {
 # stim_mode "" = cage default (stim2.service fullscreen on its own X server);
 # "windowed" = development launcher, fullscreen unit disabled;
 # "mirror" = live mirror of the rig in mirror=, stim2.service disabled;
-# "headless" = stim2 for trial clips only (server), stim2.service disabled.
+# "headless" = stim2 for trial clips only (server), stim2.service disabled;
+# "dualhead" = desktop on desk_output, stim2.service fullscreen on stim_output.
 profile=${PROFILE}
 stim_mode=${STIM_MODE}
 components=${installed_components}
@@ -2188,6 +2417,8 @@ registry=${REGISTRY_URL}
 role=${ROLE}
 time_role=${TIME_ROLE}
 mirror=${mirror_rig}
+desk_output=${desk_output}
+stim_output=${stim_output}
 provisioned=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 EOF
     ok "Recorded identity: profile=${PROFILE}${STIM_MODE:+ (${STIM_MODE})} in /etc/dserv-agent/box.conf"
@@ -2434,6 +2665,7 @@ main() {
 
     detect_platform
     check_mirror
+    check_dualhead
 
     echo ""
     info "Log: ${LOG_FILE}"
@@ -2447,6 +2679,7 @@ main() {
     step_install_agent
     step_configure_agent
     step_install_components
+    step_stim_dualhead
     step_stim_launcher
     step_stim_mirror
     step_stim_headless
@@ -2516,6 +2749,7 @@ func init() {
 //	workgroup  - the script's default workgroup (the --workgroup flag DECLARES one)
 //	with       - optional add-ons to install now (stim2-render)
 //	mirror     - the rig a mirror- or companion-profile box shows
+//	desk, stim - a deskrig box's two monitors (output names, e.g. DP-1)
 //	time_role  - declared time role ("client eth0"); --time-role overrides
 //
 // GET /setup/plan takes the same parameters and reports, as JSON, what the
@@ -2580,6 +2814,8 @@ func (a *Agent) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		StimMode:         res.StimMode,
 		TimeRole:         res.TimeRole,
 		MirrorRig:        res.MirrorRig,
+		DeskOutput:       res.DeskOutput,
+		StimOutput:       res.StimOutput,
 		SyncScripts:      res.Scripts,
 		AllowReboot:      res.AllowReboot,
 		With:             strings.Join(res.With, " "),
@@ -2606,6 +2842,8 @@ type bootstrapResolution struct {
 	StimMode    string
 	TimeRole    string
 	MirrorRig   string
+	DeskOutput  string      // ?desk=: the dual-head box's desktop output
+	StimOutput  string      // ?stim=: the dual-head box's stim2 output
 	Scripts     bool        // the profile syncs the workgroup's scripts by default
 	AllowReboot bool        // panel reboot on by default (a unit's own choice wins)
 	Explicit    string      // raw ?components=, empty when provisioning by profile
@@ -2652,6 +2890,20 @@ func (a *Agent) resolveBootstrap(q url.Values) (*bootstrapResolution, error) {
 	mirrorRig := strings.TrimSpace(q.Get("mirror"))
 	if mirrorRig != "" && !mirrorRigRe.MatchString(mirrorRig) {
 		return nil, fmt.Errorf("invalid mirror (want the rig's dserv host name or address)")
+	}
+
+	// ?desk=OUTPUT&stim=OUTPUT: the two monitors of a dual-head box, as the
+	// modesetting driver names them. They land in the script unquoted.
+	deskOutput := strings.TrimSpace(q.Get("desk"))
+	if deskOutput != "" && !outputNameRe.MatchString(deskOutput) {
+		return nil, fmt.Errorf("invalid desk (want a display output name such as DP-1 or HDMI-1)")
+	}
+	stimOutput := strings.TrimSpace(q.Get("stim"))
+	if stimOutput != "" && !outputNameRe.MatchString(stimOutput) {
+		return nil, fmt.Errorf("invalid stim (want a display output name such as DP-1 or HDMI-1)")
+	}
+	if deskOutput != "" && deskOutput == stimOutput {
+		return nil, fmt.Errorf("desk and stim must be different outputs")
 	}
 
 	// ?with=ID[,ID]: optional add-ons to install now (stim2-render), with
@@ -2723,6 +2975,8 @@ func (a *Agent) resolveBootstrap(q url.Values) (*bootstrapResolution, error) {
 		StimMode:    a.profileStimMode(profileName),
 		TimeRole:    timeRole,
 		MirrorRig:   mirrorRig,
+		DeskOutput:  deskOutput,
+		StimOutput:  stimOutput,
 		Scripts:     explicitComponents == "" && a.profileScripts(profileName),
 		AllowReboot: explicitComponents == "" && a.profileAllowReboot(profileName),
 		Explicit:    explicitComponents,
@@ -2763,6 +3017,8 @@ type setupPlan struct {
 	StimMode    string               `json:"stimMode"`
 	Workgroup   string               `json:"workgroup,omitempty"`
 	Mirror      string               `json:"mirror,omitempty"`
+	Desk        string               `json:"desk,omitempty"` // dualhead: the desktop's output
+	Stim        string               `json:"stim,omitempty"` // dualhead: stim2's output
 	TimeRole    string               `json:"timeRole,omitempty"`
 	Scripts     bool                 `json:"scripts"`     // syncs the workgroup's scripts unless --skip-scripts
 	AllowReboot bool                 `json:"allowReboot"` // panel reboot on unless the unit says off
@@ -2792,6 +3048,8 @@ func (a *Agent) handleSetupPlan(w http.ResponseWriter, r *http.Request) {
 		StimMode:    res.StimMode,
 		Workgroup:   res.Workgroup,
 		Mirror:      res.MirrorRig,
+		Desk:        res.DeskOutput,
+		Stim:        res.StimOutput,
 		TimeRole:    res.TimeRole,
 		Scripts:     res.Scripts,
 		AllowReboot: res.AllowReboot,

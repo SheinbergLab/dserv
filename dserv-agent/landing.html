@@ -185,6 +185,13 @@
             <input type="text" id="mirror" placeholder="its dserv host, e.g. officepi.local or 192.168.88.40" spellcheck="false">
             <p class="hint">The display this box shows live. Left empty on a re-run, the box keeps the rig it already follows.</p>
           </div>
+          <div class="field" id="dualhead-field" hidden style="margin-top:14px">
+            <label for="dh-desk">Desktop monitor&rsquo;s output</label>
+            <input type="text" id="dh-desk" placeholder="e.g. DP-1" spellcheck="false">
+            <label for="dh-stim" style="margin-top:10px">stim2 monitor&rsquo;s output</label>
+            <input type="text" id="dh-stim" placeholder="e.g. HDMI-1" spellcheck="false">
+            <p class="hint">As Xorg names them (DP-1, HDMI-1), not the kernel (HDMI-A-1). Not sure? Run it without them: the box is set up with stim2 on one screen and the end of the run lists its outputs. Left empty on a re-run, the box keeps its own.</p>
+          </div>
         </div>
 
         <div class="card" id="addons-card" hidden>
@@ -385,6 +392,7 @@
   // The registry's own validators, so the page refuses what /setup would.
   var RE = {
     host: /^[A-Za-z0-9][A-Za-z0-9.:-]{0,252}$/,   // mirrorRigRe
+    output: /^[A-Za-z][A-Za-z0-9-]{0,31}$/,       // outputNameRe
     arg: /^[A-Za-z0-9._:-]+$/,                    // timeArgRe
     wg: /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,      // workgroupRe
     user: /^[A-Za-z_][A-Za-z0-9_.-]*$/
@@ -400,7 +408,7 @@
   // ---------- state, and the share link that carries it ----------
 
   var S = {
-    mode: 'setup', profile: 'incage', with: [], mirror: '',
+    mode: 'setup', profile: 'incage', with: [], mirror: '', desk: '', stimout: '',
     wg: '', scripts: false, user: '', sp: '', tr: 'keep', tra: '',
     dry: false, reinstall: false, reboot: '',   // reboot: '' = the profile's default, else 'on'/'off'
     swg: '', suser: '', ssp: '', sdry: false,
@@ -408,7 +416,7 @@
     tboard: 'teensy40', tdry: false,
     wget: false
   };
-  var KEYS = { mode: 'm', profile: 'p', mirror: 'rig', wg: 'wg', reboot: 'rb', user: 'u', sp: 'sp', tr: 'tr', tra: 'ta',
+  var KEYS = { mode: 'm', profile: 'p', mirror: 'rig', desk: 'dk', stimout: 'so', wg: 'wg', reboot: 'rb', user: 'u', sp: 'sp', tr: 'tr', tra: 'ta',
                swg: 'swg', suser: 'su', ssp: 'ssp', ctr: 'ctr', ctra: 'cta', tboard: 'tb' };
   var FLAGS = { scripts: 's', dry: 'dry', reinstall: 're', sdry: 'sdry', tdry: 'tdry', wget: 'wget' };
   var TEENSY = { teensy40: 'Teensy 4.0', teensy41: 'Teensy 4.1', frdm_mcxn947: 'FRDM-MCXN947' };  // every /extio/flash board
@@ -470,6 +478,7 @@
     return {};
   }
   function profMirror() { return prof().stimMode === 'mirror'; }
+  function profDualhead() { return prof().stimMode === 'dualhead'; }
   function profScripts() { return !!prof().scripts; }
   function profReboot() { return !!prof().allowReboot; }
   // Panel reboot as this run leaves it on a box with no choice recorded.
@@ -489,6 +498,21 @@
     if (isMirror && S.mirror) {
       if (mirrorOK) qs.push('mirror=' + S.mirror);
       else warn.push({ err: true, text: 'The rig is a host name or address: letters, digits, dots, colons and dashes.' });
+    }
+    var isDual = profDualhead();
+    var deskOK = S.desk && RE.output.test(S.desk), stimOK = S.stimout && RE.output.test(S.stimout);
+    if (isDual) {
+      if (deskOK) qs.push('desk=' + S.desk);
+      if (stimOK) qs.push('stim=' + S.stimout);
+      if ((S.desk && !deskOK) || (S.stimout && !stimOK)) {
+        warn.push({ err: true, text: 'An output name is letters, digits and dashes, e.g. DP-1 or HDMI-1.' });
+      } else if (deskOK && stimOK && S.desk === S.stimout) {
+        warn.push({ err: true, text: 'The two monitors need different outputs.' });
+      } else if (!!S.desk !== !!S.stimout) {
+        warn.push({ err: true, text: 'Name both outputs, or neither (a re-run keeps the box\u2019s own).' });
+      } else if (!S.desk) {
+        warn.push({ text: 'No outputs named: fine on a re-run (the box keeps its own). A new box comes up with stim2 on one screen and lists its outputs at the end; run again with them.' });
+      }
     }
     var url = BASE + '/setup?' + qs.join('&');
     parts.push(P(fetcher(url) + ' | bash'));
@@ -545,7 +569,10 @@
         '': hasStim ? 'stim2 runs <strong>fullscreen</strong> on this box\u2019s display (<code>stim2.service</code>).' : '',
         windowed: 'stim2 gets a desktop <strong>launcher</strong>; no fullscreen service.',
         mirror: 'stim2 shows <strong>' + esc(mirrorOK ? S.mirror : 'the rig') + '</strong>\u2019s display live (<code>stim2-mirror-display</code>, X11 on amd64, cage on arm64).',
-        headless: 'stim2 is there to <strong>render trial clips</strong>; its display service stays off.'
+        headless: 'stim2 is there to <strong>render trial clips</strong>; its display service stays off.',
+        dualhead: 'Two monitors on one GPU: a <strong>desktop</strong> with ess_control on ' +
+          (deskOK ? '<code>' + esc(S.desk) + '</code>' : 'one') + ', stim2 <strong>fullscreen</strong> on ' +
+          (stimOK ? '<code>' + esc(S.stimout) + '</code>' : 'the other') + ' (<code>stim2.service</code>, amd64 only).'
       }[plan.stimMode];
       if (mode) does.push({ html: mode });
       if (plan.retire.length) {
@@ -813,7 +840,7 @@
   function syncInputs() {
     document.querySelectorAll('input[name=mode]').forEach(function (r) { r.checked = r.value === S.mode; });
     document.querySelectorAll('input[name=profile]').forEach(function (r) { r.checked = r.value === S.profile; });
-    $('mirror').value = S.mirror; $('wg').value = S.wg; $('scripts').checked = S.scripts;
+    $('mirror').value = S.mirror; $('dh-desk').value = S.desk; $('dh-stim').value = S.stimout; $('wg').value = S.wg; $('scripts').checked = S.scripts;
     $('user').value = S.user; $('sp').value = S.sp; $('tr').value = S.tr; $('tra').value = S.tra;
     $('dry').checked = S.dry; $('reinstall').checked = S.reinstall;
     $('s-wg').value = S.swg; $('s-user').value = S.suser; $('s-sp').value = S.ssp; $('s-dry').checked = S.sdry;
@@ -833,6 +860,7 @@
 
   function syncConditional() {
     $('mirror-field').hidden = !profMirror();
+    $('dualhead-field').hidden = !profDualhead();
     // A profile whose tree belongs to the registry (companion) syncs anyway:
     // show it ticked and fixed; --skip-scripts is the command-line opt-out.
     var ps = profScripts();
@@ -850,13 +878,13 @@
       grandmaster: 'Exactly one per segment. Applied last, after the services are up.',
       none: 'Removes the declaration from box.conf; the box keeps its current clock setup.'
     }[S.tr] || '';
-    ['mirror', 'wg', 'user', 'tra', 's-wg', 's-user', 'c-tra'].forEach(function (id) {
-      var v = $(id).value, re = { mirror: RE.host, wg: RE.wg, 's-wg': RE.wg, user: RE.user, 's-user': RE.user, tra: RE.arg, 'c-tra': RE.arg }[id];
+    ['mirror', 'dh-desk', 'dh-stim', 'wg', 'user', 'tra', 's-wg', 's-user', 'c-tra'].forEach(function (id) {
+      var v = $(id).value, re = { mirror: RE.host, 'dh-desk': RE.output, 'dh-stim': RE.output, wg: RE.wg, 's-wg': RE.wg, user: RE.user, 's-user': RE.user, tra: RE.arg, 'c-tra': RE.arg }[id];
       $(id).classList.toggle('bad', !!v && !re.test(v));
     });
   }
 
-  var TEXT = { mirror: 'mirror', wg: 'wg', user: 'user', sp: 'sp', tra: 'tra',
+  var TEXT = { mirror: 'mirror', 'dh-desk': 'desk', 'dh-stim': 'stimout', wg: 'wg', user: 'user', sp: 'sp', tra: 'tra',
                's-wg': 'swg', 's-user': 'suser', 's-sp': 'ssp', 'c-tra': 'ctra' };
   var BOOL = { scripts: 'scripts', dry: 'dry', reinstall: 'reinstall', 's-dry': 'sdry', 't-dry': 'tdry', wget: 'wget' };
 

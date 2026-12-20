@@ -406,6 +406,12 @@ func fleetTableHTML(nodes []*MeshNode, reports []*BoxReport) (string, int) {
 				if r.Box.StimMode == "windowed" {
 					identity += " · windowed"
 				}
+				if r.Box.StimMode == "dualhead" {
+					identity += " · two monitors"
+					if r.Box.StimOutput != "" {
+						identity += " (stim2 on " + html.EscapeString(r.Box.StimOutput) + ")"
+					}
+				}
 				if r.Box.StimMode == "mirror" {
 					identity += " · mirror"
 					if r.Box.Mirror != "" {

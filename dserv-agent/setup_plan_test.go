@@ -177,7 +177,7 @@ func TestRefetchKeepsURLWorkgroup(t *testing.T) {
 	prog := `set -u
 info() { :; }; fail() { echo "fail: $*"; exit 1; }
 ` + string(vars) + `
-ROLE=""; TIME_ROLE=""; MIRROR_RIG=""; WORKGROUP="$DEFAULT_WORKGROUP"; WORKGROUP_EXPLICIT=false
+ROLE=""; TIME_ROLE=""; MIRROR_RIG=""; DUALHEAD_DESK=""; DUALHEAD_STIM=""; WORKGROUP="$DEFAULT_WORKGROUP"; WORKGROUP_EXPLICIT=false
 SYSTEMS_PATH_EXPLICIT=false; ESS_USER_ARG=""; DRY_RUN=false; SKIP_AGENT=false
 SCRIPTS_ONLY=false; SYNC_SCRIPTS=false; SKIP_SCRIPTS=false; PROFILE_SCRIPTS=false; REINSTALL=false; REBOOT_ARG=""; PROFILE_REBOOT=false
 ` + extract("check_root") + "check_root\n"
