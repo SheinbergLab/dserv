@@ -598,9 +598,26 @@ namespace eval scripts {
             }
         }
 
+        # Scripts the registry deleted since this tree synced them are not
+        # push candidates: a rig must not send a deleted script back. The
+        # base records them in deletedUpstream (ess_sync's sync_system); a
+        # live entry the registry no longer lists means the same thing on
+        # a tree not synced since the delete (main only: the base is not
+        # per-version). Same rule as dservctl push --add
+        # (deletedUpstreamKeys). Reported, never pushed.
+        set manifest [ess::_base_manifest_read \
+            [ess::_base_manifest_path $project $system]]
+        set deleted_upstream {}
+
         set sys_complete [file exists [file join $sys_dir ${system}.tcl]]
         dict for {relkey path} $local {
             if {[dict exists $server_scripts $relkey]} continue
+            if {[ess::_base_deleted_upstream $manifest $relkey] ||
+                ($exists && $version eq "main" &&
+                 [dict exists $manifest entries $relkey])} {
+                lappend deleted_upstream $relkey
+                continue
+            }
             # Fragments of incomplete protocols/systems are not push
             # candidates (they stay visible as local-only in the sync
             # preview): the protocol file must exist before its other
@@ -644,7 +661,8 @@ namespace eval scripts {
         }
 
         return [dict create exists $exists changed $changed new $new \
-            missing $missing unchanged $unchanged libs $libs libs_held $libs_held]
+            missing $missing unchanged $unchanged libs $libs libs_held $libs_held \
+            deleted_upstream $deleted_upstream]
     }
 
     proc push_preview {system args} {
@@ -674,6 +692,8 @@ namespace eval scripts {
         _obj_array $obj [dict get $p new]
         $obj string missing
         _str_array $obj [dict get $p missing]
+        $obj string deletedUpstream
+        _str_array $obj [dict get $p deleted_upstream]
         $obj string unchanged number [dict get $p unchanged]
         $obj string libs
         _str_array $obj [dict get $p libs]
@@ -1372,6 +1392,9 @@ namespace eval scripts {
         set sys_complete [file exists [file join $sys_dir ${system}.tcl]]
         dict for {relkey path} $local {
             if {[dict exists $entries $relkey]} continue
+            # Deleted from the registry since the sync: not work to push
+            # (_push_scan holds it back), so it must not hold the badge up.
+            if {[ess::_base_deleted_upstream $manifest $relkey]} continue
             if {!$sys_complete} continue
             set parts [file split $relkey]
             if {[llength $parts] == 2} {

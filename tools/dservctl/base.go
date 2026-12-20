@@ -99,11 +99,21 @@ type BaseEntry struct {
 }
 
 // BaseManifest is the per-directory .sync_base.json shared with ess_sync.
+//
+// DeletedUpstream (system directories only) holds the entries of scripts
+// the registry has deleted while a synced copy is still on disk. The entry
+// is moved there, not dropped, because it is the only record that the
+// file is an unchanged synced copy: `scripts prune` removes a file only
+// when its checksum still equals the recorded one, and `push --add` will
+// not re-add it. Omitted when empty, so manifests without deletions are
+// byte-for-byte what they were before the section existed. ess_sync's
+// _base_manifest_to_json writes the same section.
 type BaseManifest struct {
-	SchemaVersion  int                  `json:"schemaVersion"`
-	Workgroup      string               `json:"workgroup"`
-	DefaultVersion string               `json:"defaultVersion"`
-	Entries        map[string]BaseEntry `json:"entries"`
+	SchemaVersion   int                  `json:"schemaVersion"`
+	Workgroup       string               `json:"workgroup"`
+	DefaultVersion  string               `json:"defaultVersion"`
+	Entries         map[string]BaseEntry `json:"entries"`
+	DeletedUpstream map[string]BaseEntry `json:"deletedUpstream,omitempty"`
 }
 
 func baseManifestPath(dir string) string {
@@ -283,8 +293,54 @@ func (m *BaseManifest) set(key, checksum, version, by string) {
 	}
 }
 
+// unset forgets key entirely: both the live entry and any deleted-upstream
+// record.
 func (m *BaseManifest) unset(key string) {
 	delete(m.Entries, key)
+	delete(m.DeletedUpstream, key)
+}
+
+// markDeletedUpstream moves key's entry into DeletedUpstream. Reports
+// whether anything changed.
+func (m *BaseManifest) markDeletedUpstream(key string) bool {
+	e, ok := m.Entries[key]
+	if !ok {
+		return false
+	}
+	if m.DeletedUpstream == nil {
+		m.DeletedUpstream = map[string]BaseEntry{}
+	}
+	m.DeletedUpstream[key] = e
+	delete(m.Entries, key)
+	return true
+}
+
+// restoreUpstream moves a deleted-upstream record back into Entries, for a
+// script the registry has again. Its checksum is still the last synced
+// content, so it is the right merge ancestor for the 3-way decision that
+// follows. Reports whether anything changed.
+func (m *BaseManifest) restoreUpstream(key string) bool {
+	e, ok := m.DeletedUpstream[key]
+	if !ok {
+		return false
+	}
+	if _, live := m.Entries[key]; !live {
+		m.Entries[key] = e
+	}
+	delete(m.DeletedUpstream, key)
+	return true
+}
+
+// goneChecksum is the recorded checksum for a key the registry may no
+// longer have: the live entry, else the deleted-upstream record.
+func (m *BaseManifest) goneChecksum(key string) (string, bool) {
+	if e, ok := m.Entries[key]; ok {
+		return e.Checksum, true
+	}
+	if e, ok := m.DeletedUpstream[key]; ok {
+		return e.Checksum, true
+	}
+	return "", false
 }
 
 // baseDecide is the 3-way decision shared with ess_sync's _base_decide.

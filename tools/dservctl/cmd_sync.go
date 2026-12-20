@@ -81,7 +81,7 @@ type syncResult struct {
 	pulled    int
 	unchanged int
 	errors    int
-	prunable  int // libs: synced copies the registry has since deleted
+	prunable  int // synced copies (libs or scripts) the registry has since deleted
 }
 
 // runSyncAll syncs all systems in the workgroup plus shared libs.
@@ -422,13 +422,26 @@ func syncSystemInner(cfg *Config, client *AgentClient, system, dir, version stri
 				fmt.Printf("    %s\n", key)
 			}
 		}
-		return syncResult{pulled: len(stale), unchanged: unchanged}
+		prunable := 0
+		if cands, _, err := planScriptsGone(dir, readBaseManifest(dir, cfg.Workgroup), registryKeys); err == nil {
+			prunable = reportScriptsGone(system, dir, cands)
+		}
+		return syncResult{pulled: len(stale), unchanged: unchanged, prunable: prunable}
 	}
 
 	// Load the base manifest (merge ancestor) for this system dir.
 	base := readBaseManifest(dir, cfg.Workgroup)
 	baseDirty := false
 	seen := make(map[string]bool)
+
+	// A script the registry has again (re-added after a delete) gets its
+	// recorded entry back before the 3-way decisions below, so the last
+	// synced content is the ancestor rather than nothing (cold).
+	for k := range base.DeletedUpstream {
+		if registryKeys[k] && base.restoreUpstream(k) {
+			baseDirty = true
+		}
+	}
 
 	// Step 5: Apply the 3-way decision per stale script and write pulls.
 	downloaded := 0
@@ -503,16 +516,27 @@ func syncSystemInner(cfg *Config, client *AgentClient, system, dir, version stri
 		}
 	}
 
-	// Step 7: prune base entries for scripts the registry no longer has.
-	// registryKeys is the authoritative set from the server manifest (we're
-	// past the empty-scripts guard, so it's non-empty), making this safe and
-	// self-healing across tools — a script deleted by anyone gets dropped
-	// from the base on the next sync.
-	for k := range base.Entries {
-		if !registryKeys[k] {
-			base.unset(k)
+	// Step 7: scripts the registry no longer has. registryKeys is the
+	// authoritative set from the server manifest (we're past the
+	// empty-scripts guard, so it's non-empty), making this safe and
+	// self-healing across tools.
+	//
+	// Sync never deletes a local file, so a deleted script's synced copy
+	// stays on disk. Its base entry is the only record that the copy is
+	// the registry's and unchanged, so it is moved to deletedUpstream
+	// rather than dropped: `scripts prune` needs it to remove the file,
+	// and `push --add` uses it to not send the file back. Only records
+	// whose file is gone too are dropped. Same rule as ess_sync's
+	// sync_system Step 6 and, for libs, planLibsPrune.
+	prunable := 0
+	if cands, vanished, err := planScriptsGone(dir, base, registryKeys); err != nil {
+		PrintError("checking for scripts deleted from the registry: %v", err)
+		errors++
+	} else {
+		if recordScriptsGone(base, cands, vanished) {
 			baseDirty = true
 		}
+		prunable = reportScriptsGone(system, dir, cands)
 	}
 
 	if baseDirty {
@@ -537,7 +561,7 @@ func syncSystemInner(cfg *Config, client *AgentClient, system, dir, version stri
 		}
 	}
 
-	return syncResult{pulled: downloaded, unchanged: unchanged, errors: errors}
+	return syncResult{pulled: downloaded, unchanged: unchanged, errors: errors, prunable: prunable}
 }
 
 // localFilePath returns the local file path for a script.

@@ -101,11 +101,15 @@ func runScripts(cfg *Config, args []string) int {
 	if len(args) > 0 && args[0] == "diff" {
 		return runScriptsDiff(cfg, args[1:])
 	}
+	if len(args) > 0 && args[0] == "prune" {
+		return runScriptsPrune(cfg, args[1:])
+	}
 
 	if len(args) == 0 {
 		fmt.Fprintf(os.Stderr, "Usage: dservctl scripts <system> [--version V]\n")
 		fmt.Fprintf(os.Stderr, "       dservctl scripts diff <system> [--dir DIR] [--base]\n")
 		fmt.Fprintf(os.Stderr, "       dservctl scripts delete-protocol <system> <protocol>\n")
+		fmt.Fprintf(os.Stderr, "       dservctl scripts prune <system> [--dir DIR] [--dry-run] [--yes]\n")
 		return 2
 	}
 	if !requireWorkgroup(cfg) {

@@ -26,10 +26,14 @@ type scriptInfo struct {
 //
 // Usage:
 //
-//	dservctl push <system> [--dir DIR] [--version V] [--comment MSG] [--dry-run] [--add]
+//	dservctl push <system> [--dir DIR] [--version V] [--comment MSG] [--dry-run] [--add [--restore-deleted]]
+//
+// --add skips files the base manifest records as deleted from the registry
+// since this tree synced them (see planScriptsGone); --restore-deleted
+// includes them, for re-adding a deleted script on purpose.
 func runPush(cfg *Config, args []string) int {
 	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl push <system> [--dir DIR] [--version V] [--comment MSG] [--dry-run] [--add]\n")
+		fmt.Fprintf(os.Stderr, "Usage: dservctl push <system> [--dir DIR] [--version V] [--comment MSG] [--dry-run] [--add [--restore-deleted]]\n")
 		return 2
 	}
 	if !requireWorkgroup(cfg) {
@@ -49,6 +53,7 @@ func runPush(cfg *Config, args []string) int {
 	comment := ""
 	dryRun := false
 	addNew := false
+	restoreDeleted := false
 
 	for i := 1; i < len(args); i++ {
 		switch args[i] {
@@ -71,6 +76,8 @@ func runPush(cfg *Config, args []string) int {
 			dryRun = true
 		case "--add":
 			addNew = true
+		case "--restore-deleted":
+			restoreDeleted = true
 		}
 	}
 
@@ -130,6 +137,16 @@ func runPush(cfg *Config, args []string) int {
 	// Load the base manifest (merge ancestor) for this dir.
 	base := readBaseManifest(dir, cfg.Workgroup)
 	baseDirty := false
+	// Scripts the registry deleted since this tree synced them. Live base
+	// entries the registry no longer lists count only when the system
+	// exists (a whole-system delete is not inferred from an absent
+	// manifest) and only against main (the base is not per-version, so a
+	// main-only script would look deleted from any other version).
+	goneUpstream := map[string]bool{}
+	if !restoreDeleted {
+		goneUpstream = deletedUpstreamKeys(base, serverScripts,
+			systemExists && versionOrMain(version) == "main")
+	}
 
 	// Step 3: Compare local files against server checksums
 	type pendingPush struct {
@@ -173,6 +190,8 @@ func runPush(cfg *Config, args []string) int {
 	// Step 4: If --add, scan for local-only files (new protocols/scripts)
 	if addNew {
 		localOnly, skippedDirs := findLocalOnlyScripts(dir, serverScripts)
+		localOnly, held := holdDeletedUpstream(localOnly, goneUpstream)
+		reportHeldDeleted(system, dir, held)
 		for _, lo := range localOnly {
 			newScripts = append(newScripts, pendingPush{
 				info:    lo.info,
@@ -201,6 +220,8 @@ func runPush(cfg *Config, args []string) int {
 		// Still report local-only if --add wasn't used
 		if !addNew {
 			localOnly, skippedDirs := findLocalOnlyScripts(dir, serverScripts)
+			localOnly, held := holdDeletedUpstream(localOnly, goneUpstream)
+			reportHeldDeleted(system, dir, held)
 			if len(localOnly) > 0 {
 				fmt.Printf("%d local-only script(s) not pushed (use --add to include)\n", len(localOnly))
 			}

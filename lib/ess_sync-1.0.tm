@@ -374,12 +374,27 @@ namespace eval ess {
     # Serialize a manifest dict to JSON by hand.  We avoid dict_to_json
     # for the nested entries map because the empty-dict and deep-nesting
     # cases are unreliable (see the empty-checksums workaround below).
+    #
+    # deletedUpstream (system manifests only) is written only when it has
+    # records, so a manifest without deletions is what it always was.
+    # dservctl's BaseManifest writes the same section (omitempty).
     proc _base_manifest_to_json {m} {
         variable base_manifest_schema
         set wg [dict get $m workgroup]
         set dv [dict get $m defaultVersion]
+        set body [format {"schemaVersion":%d,"workgroup":%s,"defaultVersion":%s,"entries":{%s}} \
+            $base_manifest_schema [_json_str $wg] [_json_str $dv] \
+            [_base_entries_json [dict get $m entries] $dv]]
+        if {[dict exists $m deletedUpstream] && [dict size [dict get $m deletedUpstream]]} {
+            append body [format {,"deletedUpstream":{%s}} \
+                [_base_entries_json [dict get $m deletedUpstream] $dv]]
+        }
+        return "{$body}"
+    }
+
+    proc _base_entries_json {entries dv} {
         set items [list]
-        dict for {key e} [dict get $m entries] {
+        dict for {key e} $entries {
             set cs  [dict get $e checksum]
             set ver [expr {[dict exists $e version]  ? [dict get $e version]  : $dv}]
             set at  [expr {[dict exists $e syncedAt]  ? [dict get $e syncedAt]  : 0}]
@@ -387,8 +402,7 @@ namespace eval ess {
             lappend items [format {%s:{"checksum":%s,"version":%s,"syncedAt":%d,"syncedBy":%s}} \
                 [_json_str $key] [_json_str $cs] [_json_str $ver] $at [_json_str $by]]
         }
-        return [format {{"schemaVersion":%d,"workgroup":%s,"defaultVersion":%s,"entries":{%s}}} \
-            $base_manifest_schema [_json_str $wg] [_json_str $dv] [join $items ,]]
+        return [join $items ,]
     }
 
     # Atomically write a base manifest (temp + rename).
@@ -435,9 +449,46 @@ namespace eval ess {
             syncedBy $by]
     }
 
+    # Forget key entirely: the live entry and any deleted-upstream record.
     proc _base_entry_unset {mvar key} {
         upvar 1 $mvar m
         if {[dict exists $m entries $key]} { dict unset m entries $key }
+        if {[dict exists $m deletedUpstream $key]} { dict unset m deletedUpstream $key }
+    }
+
+    # ── Scripts deleted from the registry ───────────────────────────
+    #
+    # Sync never deletes a local script, so a script the registry deletes
+    # leaves its synced copy behind. The base entry is the only record that
+    # the copy is the registry's and unchanged, so it is MOVED to the
+    # manifest's deletedUpstream section rather than dropped: `dservctl
+    # scripts prune` needs it to remove the file safely, and push --add
+    # (dservctl and the Sync dialog) uses it to not send the file back.
+    # dservctl's markDeletedUpstream / restoreUpstream are the same ops.
+
+    proc _base_mark_deleted_upstream {mvar key} {
+        upvar 1 $mvar m
+        if {![dict exists $m entries $key]} { return 0 }
+        dict set m deletedUpstream $key [dict get $m entries $key]
+        dict unset m entries $key
+        return 1
+    }
+
+    # A script the registry has again: its record goes back to the live
+    # entries, where it is the merge ancestor for the next 3-way decision
+    # (without it the decision would be cold).
+    proc _base_restore_upstream {mvar key} {
+        upvar 1 $mvar m
+        if {![dict exists $m deletedUpstream $key]} { return 0 }
+        if {![dict exists $m entries $key]} {
+            dict set m entries $key [dict get $m deletedUpstream $key]
+        }
+        dict unset m deletedUpstream $key
+        return 1
+    }
+
+    proc _base_deleted_upstream {m key} {
+        return [dict exists $m deletedUpstream $key]
     }
 
     # Advance one entry of the shared-lib base manifest after a
@@ -614,6 +665,9 @@ namespace eval ess {
                 set local_file [file join $system_path $relpath]
                 dict set seen_relkeys $relkey 1
 
+                # Re-added after a delete: its record is the ancestor again.
+                if {[_base_restore_upstream manifest $relkey]} { set manifest_dirty 1 }
+
                 # 3-way decision: base (ancestor) vs local vs registry.
                 set base_checksum [_base_entry_get $manifest $relkey]
                 if {![file exists $local_file]} {
@@ -687,18 +741,23 @@ namespace eval ess {
         dict for {relkey cs} $local_relsum {
             if {[dict exists $seen_relkeys $relkey]}  continue ;# stale: base already set
             if {[dict exists $extra_relkeys $relkey]} continue ;# local-only: no base
+            if {[_base_restore_upstream manifest $relkey]} { set manifest_dirty 1 }
             if {[_base_entry_get $manifest $relkey] ne $cs} {
                 _base_entry_set manifest $relkey $cs $version "sync"
                 set manifest_dirty 1
             }
         }
 
-        # Step 6: Prune base entries for scripts the registry no longer has,
-        # so a deletion (by any tool/user) self-heals on the next sync. The
-        # registry set this sync = local files we sent that weren't "extra",
-        # plus the stale files the server returned (which includes registry
-        # files missing locally). Guard on a non-empty set so a degenerate or
-        # error response never prunes valid entries.
+        # Step 6: Scripts the registry no longer has. The registry set this
+        # sync = local files we sent that weren't "extra", plus the stale
+        # files the server returned (which includes registry files missing
+        # locally). Guard on a non-empty set so a degenerate or error
+        # response never acts on anything.
+        #
+        # A record whose file is still here moves to deletedUpstream (see
+        # _base_mark_deleted_upstream) and is reported: unchanged copies as
+        # prunable, edited ones as kept. Only records whose file is gone too
+        # are dropped. Same rule as sync_libs and dservctl's sync.
         set registry_seen [dict create]
         dict for {relkey cs} $local_relsum {
             if {![dict exists $extra_relkeys $relkey]} {
@@ -708,12 +767,28 @@ namespace eval ess {
         foreach relkey [dict keys $seen_relkeys] {
             dict set registry_seen $relkey 1
         }
+        set gone [dict create prune {} edited {} vanished {}]
         if {[dict size $registry_seen] > 0} {
-            foreach relkey [dict keys [dict get $manifest entries]] {
-                if {![dict exists $registry_seen $relkey]} {
-                    _base_entry_unset manifest $relkey
+            set gone [_scripts_registry_gone $sys_dir $manifest $registry_seen]
+            foreach relkey [concat [dict get $gone prune] [dict get $gone edited]] {
+                if {[_base_mark_deleted_upstream manifest $relkey]} {
                     set manifest_dirty 1
                 }
+            }
+            foreach relkey [dict get $gone vanished] {
+                _base_entry_unset manifest $relkey
+                set manifest_dirty 1
+            }
+            set n [llength [dict get $gone prune]]
+            if {$n > 0} {
+                ess_warning "  $n script(s) of $system deleted from the registry are\
+                    still here: [join [dict get $gone prune] {, }] -- remove with:\
+                    dservctl scripts prune $system --dir $sys_dir" "sync"
+            }
+            set n [llength [dict get $gone edited]]
+            if {$n > 0} {
+                ess_warning "  $n script(s) of $system deleted from the registry but\
+                    edited locally (kept): [join [dict get $gone edited] {, }]" "sync"
             }
         }
 
@@ -729,7 +804,9 @@ namespace eval ess {
         # Publish displaced files so workbench can warn user
         _publish_sync_displaced
 
-        return [dict create pulled $pulled unchanged $unchanged errors $errors]
+        return [dict create pulled $pulled unchanged $unchanged errors $errors \
+                    deleted_upstream [dict get $gone prune] \
+                    deleted_upstream_edited [dict get $gone edited]]
     }
 
     # ── Sync shared libs ──────────────────────────────────────────────
@@ -996,6 +1073,39 @@ namespace eval ess {
                 lappend prune $fname
             } else {
                 lappend edited $fname
+            }
+        }
+        return [dict create prune $prune edited $edited vanished $vanished]
+    }
+
+    # Synced scripts whose registry copy is gone, classified from a system's
+    # base manifest -- its live entries and its deletedUpstream records --
+    # by the same rule as _lib_registry_gone (dservctl: planScriptsGone):
+    #   prune     record, file present and unchanged since the sync
+    #   edited    record, file present but edited since the sync
+    #   vanished  record, file gone as well (the record can be dropped)
+    # Keys are "<file>" or "<proto>/<file>"; one that could name a path
+    # outside the system dir is never considered.
+    proc _scripts_registry_gone {sys_dir manifest registry_seen} {
+        set recorded [dict get $manifest entries]
+        if {[dict exists $manifest deletedUpstream]} {
+            dict for {k e} [dict get $manifest deletedUpstream] {
+                if {![dict exists $recorded $k]} { dict set recorded $k $e }
+            }
+        }
+        set prune {}; set edited {}; set vanished {}
+        foreach relkey [lsort [dict keys $recorded]] {
+            if {[dict exists $registry_seen $relkey]} continue
+            set parts [file split $relkey]
+            if {[file pathtype $relkey] ne "relative" ||
+                [lsearch -exact $parts ..] >= 0} continue
+            set f [file join $sys_dir $relkey]
+            if {![file exists $f]} {
+                lappend vanished $relkey
+            } elseif {[sha256 -file $f] eq [dict get $recorded $relkey checksum]} {
+                lappend prune $relkey
+            } else {
+                lappend edited $relkey
             }
         }
         return [dict create prune $prune edited $edited vanished $vanished]
