@@ -1314,6 +1314,14 @@ step_prerequisites() {
         run apt-get install -y -qq -o DPkg::Lock::Timeout=300 alsa-utils \
             || warn "alsa-utils not installed: a muted card cannot be unmuted, and shared audio output is unavailable"
     fi
+
+    # unzip: the script sync unpacks the registry's export with it. A minimal
+    # Debian install (netinst, no desktop task) has none, and the sync then
+    # skipped with a warning on the very run that asked for --scripts.
+    if ! command -v unzip &>/dev/null; then
+        run apt-get install -y -qq -o DPkg::Lock::Timeout=300 unzip \
+            || warn "unzip not installed: the script sync will be skipped"
+    fi
     ok "Prerequisites"
 }
 
@@ -1967,8 +1975,8 @@ step_sync_scripts() {
     fi
 
     run mkdir -p "$dest"
-    # unzip is NOT a declared prerequisite (step_prerequisites installs curl,
-    # jq and ca-certificates), so on a minimal image this is the second way
+    # step_prerequisites installs unzip, but --scripts-only skips that step
+    # and an install can fail, and on a minimal image this was the second way
     # this step took the run down with it -- an unguarded command substitution
     # under errexit. Skip the sync rather than abort: scripts are recoverable
     # from the panel, an unregistered box is not.
