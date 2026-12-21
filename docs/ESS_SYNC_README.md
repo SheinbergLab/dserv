@@ -48,6 +48,40 @@ Lib helpers remain in the ess interp (scripts::push -include_libs uses them):
 | `ess::commit_lib <filename> ?comment?` | Push a lib `.tm` to the registry. |
 | `ess::seed_libs` | Push all local libs to registry (skips unchanged). |
 
+## Resources (generated data)
+
+Trial banks, precomputed worlds and other files a protocol needs that are
+not scripts are **resources** (`ess_resources-1.0.tm`, the registry's
+`/api/v1/ess/resource*` endpoints). The registry stores each by SHA-256,
+outside its database; a resource is a name on a system, or on one of its
+protocols, that points at those bytes. Scripts over 2 MB are refused.
+
+| Command | Description |
+|---------|-------------|
+| `ess::sync_resources <system>` | Fetch the system's resources into `<system_path>/.resources/<sha256>` and write its index. `sync_system` calls it, so a rig synced online runs offline. |
+| `ess::resource <name> ?-protocol p? ?-system s?` | In a loader: the local path of `name` (protocol's own first, then the system's). Records name + hash in `ess/resources`, which goes into every data file. |
+| `ess::resources_reset` | Forget what was resolved (called at system load). |
+
+Publishing is from `dservctl`, with the workgroup's resource token
+(`--resource-token`, `DSERV_RESOURCE_TOKEN`, or `resource-token:` in
+`~/.dservctl`):
+
+```bash
+dservctl resources push bank.dgz planko/ricochet -m "seed 1729" --meta '{"seed":1729}'
+dservctl resources push shared.dgz planko          # system-level
+dservctl resources list planko
+dservctl resources pull planko/ricochet/bank.dgz
+dservctl resources history planko/ricochet/bank.dgz
+dservctl resources rm planko/ricochet/bank.dgz     # name only; bytes and history stay
+```
+
+Publishing a name again moves it to the new bytes. The old bytes stay on
+the registry, so a hash recorded in a data file can always be fetched
+(`GET /api/v1/ess/blob/<sha256>`). A file in `<protocol>/data/<name>` that
+is not published is used with a warning: the way to try a bank on one rig
+before publishing it. Tokens are minted on the registry server (see the
+dserv-agent README); reading is as open as reading scripts.
+
 ## Editor identity
 
 Edits go directly to the local script tree (the per-user overlay layer

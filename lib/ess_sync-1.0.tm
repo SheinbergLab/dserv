@@ -11,6 +11,7 @@
 #
 
 package provide ess_sync 1.0
+package require ess_resources   ;# sync_system also fetches the system's resources
 #
 # Usage:
 #   ess::sync_system match_to_sample   ;# sync one system
@@ -806,6 +807,12 @@ namespace eval ess {
         }
 
         ess_info "Sync $system: $pulled pulled, $unchanged unchanged" "sync"
+
+        # Data resources (trial banks...) by hash into the local cache, so a
+        # rig synced online can run offline. Never fails the script sync.
+        if {[catch {sync_resources $system $project} rerr]} {
+            ess_warning "Resources for $system not synced: $rerr" "sync"
+        }
 
         # Install viewer plugins to the viewers directory (served by dserv-agent)
         _install_viewers $system

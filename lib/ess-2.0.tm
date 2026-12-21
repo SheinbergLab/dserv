@@ -13,6 +13,7 @@ package require ess_transports ;# input routing: joystick, buttons, stick shapin
 package require ess_inputs ;# input registry: declared inputs, recorded by kind (ess/inputs/recorded)
 package require ess_stim  ;# stim2: command log, bindings, frame log, tlock, evt_display
 package require ess_photo ;# photodiode: light edges, patch, pairing, placement test
+package require ess_resources ;# ess::resource: published trial banks by hash (ess/resources)
 package require settings   ;# rig-declared input routing (see joystick transport)
 package require qpcs 3.43 ;# stim-event sync w/ flipwall+tag header (evtPack v2), variable-length binary push
 
@@ -1894,6 +1895,9 @@ namespace eval ess {
             catch {unload_system}
         }
         
+        # resources the new system's loaders resolve (ess/resources)
+        ::ess::resources_reset
+
         set_loading_progress "discovery" "Finding available systems" 20
         ess_info "Loading system: $system, protocol: $protocol, variant: $variant" "system"
 
@@ -4468,6 +4472,10 @@ namespace eval ess {
         # the frame that showed each event put after a '!' command (the
         # evt_display block): in the event's obs, every record, unbuffered
         dservLoggerAddMatch $filename ess/evt_display 0 0 1
+
+        # the resources (trial banks...) the loaders resolved, by hash
+        # (lib/ess_resources-1.0.tm): set at load, re-emitted by the touch below
+        dservLoggerAddMatch $filename ess/resources 0 0 1
         ed_new_file [dserv_wall_offset]
 
         # stim2's datapoint bindings (the stim_bind block): the table itself,
@@ -4675,6 +4683,7 @@ namespace eval ess {
         foreach _dp $_input_reemit { dservTouch $_dp }
         if {[dservExists stim/bind]} { dservTouch stim/bind }
         if {[dservExists stim/script]} { dservTouch stim/script }
+        if {[dservExists ess/resources]} { dservTouch ess/resources }
         # which datapoint the Display++ trigger input is (stim_tlock_din_match)
         variable display_tlock
         if { $display_tlock && [dservExists tlock/din] } { dservTouch tlock/din }

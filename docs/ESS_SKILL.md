@@ -44,6 +44,35 @@ The `ess_paths` module constructs these paths from `(system, protocol, type)`.
 Script types: `system`, `protocol`, `loaders`, `variants`, `stim`,
 `sys_extract`, `sys_analyze`, `proto_extract`.
 
+### Generated data: resources, not scripts
+
+Trial banks, precomputed worlds and anything else a generator script
+produces are **not scripts**. Never embed them in a `.tcl` file (no
+base64 blobs, no giant literal lists): the registry refuses scripts over
+2 MB, and every rig pulls every script on every sync. Publish the file
+as a resource and resolve it in the loader:
+
+```bash
+dservctl resources push worlds.dgz planko/ricochet \
+    --meta '{"generator":"ricochet_generate.tcl","seed":1729}'
+```
+
+```tcl
+# in the loader
+set g [dg_read [ess::resource worlds.dgz]]
+```
+
+- `ess::resource NAME` returns a local path: the protocol's resource
+  first, then the system's (push to `SYSTEM` alone for a system-wide one).
+- Rigs fetch resources when they sync, by SHA-256, and the hash goes into
+  every data file (`ess/resources`), so a session is tied to its bytes.
+- Keep the generator in the registry (it is a script); put the seed and
+  parameters in `--meta`. Prefer `.dgz` (`dg_write`) for dyngroups.
+- To try a file before publishing, put it in `<protocol>/data/NAME`:
+  `ess::resource` uses it with a warning when the registry has no NAME.
+- Publishing needs the workgroup's resource token
+  (`DSERV_RESOURCE_TOKEN`). See `docs/ESS_SYNC_README.md`.
+
 ### Overlay System
 
 User-specific edits go in overlays: `<systems>/overlays/<username>/...`
