@@ -48,6 +48,7 @@ func init() {
 		{"diff", "Compare local scripts against registry", runSyncStatus},
 		{"configs", "Manage project configs/queues (list/status/push/pull)", runConfigs},
 		{"libs", "Manage shared libraries (list/sync/push/status/delete/prune)", runLibs},
+		{"resources", "Manage data resources: trial banks etc. (list/push/pull/rm/history)", runResources},
 		{"users", "Manage workgroup users (list/get/add/remove)", runUsers},
 		{"subjects", "Manage workgroup subjects (list/get/add/remove)", runSubjects},
 		{"viewer", "Manage viewer plugins (list/get/push/delete)", runViewer},

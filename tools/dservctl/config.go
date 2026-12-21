@@ -20,6 +20,10 @@ type Config struct {
 	JSON      bool   // JSON output mode
 	Verbose   bool   // Verbose logging
 	Command   string // -c command (single execution)
+
+	// ResourceToken publishes resources for the workgroup (minted on the
+	// registry server: dserv-agent resource-token create WG).
+	ResourceToken string
 }
 
 // LoadConfig creates a Config with defaults, then overlays config file and env vars.
@@ -229,6 +233,8 @@ func (cfg *Config) loadConfigFile() {
 			cfg.User = value
 		case "registry":
 			cfg.Registry = value
+		case "resource-token":
+			cfg.ResourceToken = value
 		}
 	}
 }
@@ -254,6 +260,9 @@ func (cfg *Config) loadEnvVars() {
 	}
 	if v := os.Getenv("DSERV_REGISTRY"); v != "" {
 		cfg.Registry = v
+	}
+	if v := os.Getenv("DSERV_RESOURCE_TOKEN"); v != "" {
+		cfg.ResourceToken = v
 	}
 }
 
