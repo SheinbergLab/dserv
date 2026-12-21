@@ -432,6 +432,9 @@ system-level; `?history=1` on GET), `GET blob/{sha256}` (Range-capable,
 immutable caching). PUT takes the file as the body, `?by=&comment=&kind=&meta=&filename=`,
 and an optional `X-Content-SHA256` the server checks.
 
+Moving a registry server (dserv.net) to a new host, with the resources,
+tokens and certificate: `docs/registry_migration.md`.
+
 ## Development
 
 ```bash
