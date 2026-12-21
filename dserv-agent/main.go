@@ -314,6 +314,7 @@ type Config struct {
 
 	// ESS Registry
 	ESSRegistryPath string
+	ResourceDir     string // resource blobs (default: resources/ beside the registry DB)
 
 	// Backup scheduler (server mode)
 	BackupInterval time.Duration
@@ -565,6 +566,8 @@ Environment:
 	// ESS Registry
 	flag.StringVar(&cfg.ESSRegistryPath, "ess-registry", "",
 		"Path to ESS registry database (enables ESS script management)")
+	flag.StringVar(&cfg.ResourceDir, "resource-dir", "",
+		"Directory for ESS resource blobs (trial banks etc.; default: resources/ beside --ess-registry)")
 	// Backup scheduler flags (server mode)
 	flag.DurationVar(&cfg.BackupInterval, "backup-interval", 0, "Automatic backup interval (e.g., 6h, 12h, 24h)")
 	flag.DurationVar(&cfg.BackupRetention, "backup-retention", 7*24*time.Hour, "Maximum age for backup retention (default: 7d)")
@@ -573,6 +576,14 @@ Environment:
 	flag.Parse()
 
 	cfg.RegistryURLs = registries
+
+	if cfg.ResourceDir == "" && cfg.ESSRegistryPath != "" {
+		cfg.ResourceDir = filepath.Join(filepath.Dir(cfg.ESSRegistryPath), "resources")
+	}
+	// Server-side admin: `dserv-agent --ess-registry DB resource-token ...`
+	if flag.NArg() > 0 && flag.Arg(0) == "resource-token" {
+		os.Exit(runResourceTokenCmd(cfg.ESSRegistryPath, cfg.ResourceDir, flag.Args()[1:]))
+	}
 
 	// Auto-detect dserv SSL certificates if not specified (unless --no-tls)
 	if !cfg.NoTLS && cfg.TLSCert == "" && cfg.TLSKey == "" {
@@ -635,6 +646,16 @@ Environment:
 
 		// Add browser support
 		essRegistry.RegisterBrowseHandlers(mux, agent.auth)
+
+		// Resources: generated trial banks and other non-script files
+		resources, err := NewESSResources(essRegistry, cfg.ResourceDir)
+		if err != nil {
+			log.Fatalf("Failed to initialize ESS resources: %v", err)
+		}
+		resources.resourceLimitsFromEnv()
+		resources.RegisterHandlers(mux, agent.auth)
+		log.Printf("  ESS Resources: %s (file %s, workgroup quota %s)", cfg.ResourceDir,
+			megabytes64(resources.MaxBytes), megabytes64(resources.Quota))
 
 		// Start backup scheduler if interval is set
 		if cfg.BackupInterval > 0 {

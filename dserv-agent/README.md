@@ -398,6 +398,40 @@ just that image (dev channel by default; `PUSH_CHANNEL`/`--channel` to override,
 Next: the consumer — extio-setup's Firmware panel gains a "pull from dserv.net"
 path that reuses the existing BOOTSEL flash.
 
+## ESS resources (server mode)
+
+With `--ess-registry`, the agent also stores **resources**: generated trial
+banks and other files a protocol needs that are not scripts (scripts over
+2 MB are refused; see `ess_limits.go`). Code: `ess_resources.go`; rig side:
+`lib/ess_resources-1.0.tm`; CLI: `dservctl resources`.
+
+- Bytes live in `--resource-dir` (default `resources/` beside the
+  registry DB) as `sha256/ab/abcd...`, read-only, never in SQLite, so the
+  DB backups stay small. Blobs are never rewritten: back the directory up
+  off the box with an incremental `rsync`.
+- Uploads stream to disk through the hash; the agent's memory does not
+  grow with file size.
+- Limits (bytes; set in `/etc/dserv-agent/env`): `ESS_RESOURCE_MAX_BYTES`
+  per file (default 256 MB), `ESS_RESOURCE_QUOTA_BYTES` per workgroup,
+  counting every distinct blob it ever published (default 2 GB),
+  `ESS_RESOURCE_MIN_FREE` disk kept free (default 2 GB).
+
+Reading is open like the rest of the registry. Publishing and removing
+need a **workgroup token**, minted on the server (never over HTTP). Only
+its hash is stored; the token is shown once:
+
+```bash
+sudo dserv-agent --ess-registry /usr/local/dserv/db/ess.db resource-token create brown-sheinberg "lab publishers"
+sudo dserv-agent --ess-registry /usr/local/dserv/db/ess.db resource-token list
+sudo dserv-agent --ess-registry /usr/local/dserv/db/ess.db resource-token revoke 3
+```
+
+Endpoints (`/api/v1/ess/...`): `GET resources/{wg}[/{system}]`,
+`GET|PUT|DELETE resource/{wg}/{system}/{protocol}/{name}` (protocol `_` for
+system-level; `?history=1` on GET), `GET blob/{sha256}` (Range-capable,
+immutable caching). PUT takes the file as the body, `?by=&comment=&kind=&meta=&filename=`,
+and an optional `X-Content-SHA256` the server checks.
+
 ## Development
 
 ```bash
