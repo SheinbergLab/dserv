@@ -1,0 +1,8 @@
+#!/usr/bin/env dlsh
+#
+# trialbank - build, check and publish banks of trials made offline.
+# The work is in lib/trialbank-1.0.tm; see docs/trialbanks.md.
+#
+tcl::tm::path add [file normalize [file join [file dirname [file normalize [info script]]] .. lib]]
+package require trialbank
+exit [trialbank::main $argv]

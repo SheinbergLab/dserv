@@ -186,6 +186,14 @@ if(DLSH_EXECUTABLE)
       COMMAND ${DLSH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/test_df_display_times.tcl"
   )
   set_property(TEST df_display_times PROPERTY PASS_REGULAR_EXPRESSION "all checks passed")
+  # lib/trialbank-1.0.tm: trial banks built offline from a loader, and that
+  # a bank can be made again from its definition (docs/trialbanks.md)
+  add_test(
+      NAME trialbank
+      COMMAND ${DLSH_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tests/test_trialbank.tcl"
+  )
+  set_property(TEST trialbank PROPERTY PASS_REGULAR_EXPRESSION "all checks passed")
+  set_property(TEST trialbank PROPERTY TIMEOUT 120)
 else()
   message(STATUS "dlsh not found -- skipping df_recorded_streams")
 endif()

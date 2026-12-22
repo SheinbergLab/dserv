@@ -22,6 +22,7 @@ themselves).
 | How a client finds a dserv (mDNS on-link, registry off-link) | `docs/discovery.md` |
 | .ess → obs → trials conversion, wide types, converting again | `docs/datafiles.md` (`tools/dfconvert`) |
 | Photodiode light-edge timing (the `photo` processor) | `docs/photo_processor.md` |
+| Making trials offline (banks), or in Python/MATLAB | `docs/trialbanks.md` (`scripts/trialbank`) |
 | Moving the registry server (dserv.net) to a new host | `docs/registry_migration.md` |
 
 The other files in `docs/` are design notes and plans for specific
