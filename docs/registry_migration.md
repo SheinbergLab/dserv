@@ -70,7 +70,9 @@ of `/etc/letsencrypt` brings the config and hooks with it.
 
 ## Build the new box
 
-On the new VPS (Debian 12), as root:
+On the new VPS, as root. Use Debian 13: the old box runs Debian 12, whose
+regular security support ended in mid-2026. The release binary (0.62.17)
+needs glibc 2.34 or newer, which both have.
 
 ```bash
 apt-get update && apt-get install -y rsync certbot sqlite3
