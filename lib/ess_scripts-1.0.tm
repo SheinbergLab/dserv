@@ -552,8 +552,12 @@ namespace eval scripts {
             set fname [lindex $parts 0]
             set base [file rootname $fname]
             if {[string match *_viewer $base]}  { return [list "" viewer] }
-            if {[string match *_extract $base]} { return [list "" extract] }
-            if {[string match *_analyze $base]} { return [list "" analyze] }
+            # <system>_<type>.tcl: extract, analyze, or a build script. Any
+            # other name comes back as "system", which _script_filename turns
+            # into another filename, so it counts as not canonical.
+            if {[string first "${system}_" $base] == 0} {
+                return [list "" [string range $base [string length "${system}_"] end]]
+            }
             return [list "" system]
         }
         lassign $parts proto fname
@@ -564,6 +568,15 @@ namespace eval scripts {
             return [list $proto [string range $base [string length "${proto}_"] end]]
         }
         return [list $proto $base]
+    }
+
+    # A dserv-agent without systemScripts in its manifest files a
+    # system-level script of any other type under <system>.tcl, and rigs
+    # that sync it lose their system script: never send it one.
+    proc _registry_takes {data protocol type} {
+        if {$protocol ne "" || $type in {system extract analyze viewer}} { return 1 }
+        return [expr {[dict exists $data systemScripts] &&
+                      [string is true -strict [dict get $data systemScripts]]}]
     }
 
     proc _push_scan {system {version main} {force 0}} {
@@ -630,7 +643,8 @@ namespace eval scripts {
             }
             lassign [_derive_proto_type $system $relkey] proto stype
             set fname [file tail $relkey]
-            set canonical [expr {[ess::_script_filename $system $proto $stype] eq $fname}]
+            set canonical [expr {[ess::_script_filename $system $proto $stype] eq $fname
+                                 && [_registry_takes $data $proto $stype]}]
             lappend new [dict create relkey $relkey protocol $proto type $stype \
                 filename $fname checksum "" canonical $canonical]
         }
@@ -1323,6 +1337,9 @@ namespace eval scripts {
         lassign [_manifest_find_system $data $system] sys_exists sys_entry
         if {!$sys_exists} {
             error "system '$system' not on the registry — push it from Sync Tasks first"
+        }
+        if {![_registry_takes $data $protocol $type]} {
+            error "the registry's dserv-agent is too old to keep a system-level '$type' script"
         }
 
         set filename [ess::_script_filename $system $protocol $type]

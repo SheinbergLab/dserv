@@ -26,6 +26,29 @@ const (
 	ScriptTypeViewer   = "viewer"
 )
 
+// scriptFilename is the name a script has on disk, rebuilt from where it
+// belongs and its type. protocol is "" for a system-level script. Clients
+// rely on the same rule (dservctl's scriptFilename, ess_sync-1.0.tm's
+// _script_filename), so a file goes up only if this gives its name back.
+//
+// Types are open: anything beyond the ones above is <owner>_<type>.tcl. At
+// the system level it used to be <system>.tcl for every other type, and a
+// rig that synced one had its system script replaced.
+func scriptFilename(system, protocol, scriptType string) string {
+	owner, main := protocol, ScriptTypeProtocol
+	if protocol == "" {
+		owner, main = system, ScriptTypeSystem
+	}
+	switch scriptType {
+	case main:
+		return owner + ".tcl"
+	case ScriptTypeViewer:
+		return owner + "_viewer.js"
+	default:
+		return owner + "_" + scriptType + ".tcl"
+	}
+}
+
 // ============ Data Models ============
 
 // ESSSystem represents a complete experiment system

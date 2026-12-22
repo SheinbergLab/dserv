@@ -48,6 +48,26 @@ Lib helpers remain in the ess interp (scripts::push -include_libs uses them):
 | `ess::commit_lib <filename> ?comment?` | Push a lib `.tm` to the registry. |
 | `ess::seed_libs` | Push all local libs to registry (skips unchanged). |
 
+## Script names
+
+The registry stores a script by its protocol and a type, and rebuilds the
+filename from them, so only names of these forms can be pushed:
+
+| Where | Names |
+|---|---|
+| Beside the system script | `<system>.tcl`, `<system>_<type>.tcl`, `<system>_viewer.js` |
+| In a protocol folder | `<protocol>.tcl`, `<protocol>_<type>.tcl`, `<protocol>_viewer.js` |
+
+`<type>` is open: besides `loaders`, `variants`, `stim`, `extract` and
+`analyze` it can name a build script, such as `planko_hits.bank.tcl`. Rigs
+sync those but do not run them. Any other file is skipped, with a message.
+
+System-level types other than `extract`, `analyze` and `viewer` need a
+dserv-agent and dservctl from after 2026-12-22. Older ones filed such a file
+as `<system>.tcl`, replacing the system script. A current client refuses to
+send one to an older server, and a current server refuses to let an older
+client replace an established system script.
+
 ## Resources (generated data)
 
 Trial banks, precomputed worlds and other files a protocol needs that are

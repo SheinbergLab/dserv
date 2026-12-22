@@ -59,6 +59,8 @@ type scriptRegistry struct {
 	mu      sync.Mutex
 	scripts []map[string]interface{} // nil: the system does not exist
 	saved   []string
+	// what a dserv-agent since 2026-12-22 says of itself in the manifest
+	systemScripts bool
 }
 
 func regScript(proto, stype, file, content string) map[string]interface{} {
@@ -82,7 +84,7 @@ func (f *scriptRegistry) handler() http.Handler {
 			json.NewEncoder(w).Encode(map[string]string{"error": "system not found"})
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]interface{}{"scripts": f.scripts})
+		json.NewEncoder(w).Encode(map[string]interface{}{"scripts": f.scripts, "systemScripts": f.systemScripts})
 	})
 	mux.HandleFunc("/api/v1/ess/sync/wg/sys", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -372,7 +374,7 @@ func TestPushAddHoldsDeletedUpstream(t *testing.T) {
 		}
 		base := readBaseManifest(dir, "wg")
 		server := liveServerScripts()
-		localOnly, _ := findLocalOnlyScripts(dir, server)
+		localOnly, _, _ := findLocalOnlyScripts("sys", dir, server)
 		keep, held := holdDeletedUpstream(localOnly, deletedUpstreamKeys(base, server, true))
 		var kept []string
 		for _, lo := range keep {

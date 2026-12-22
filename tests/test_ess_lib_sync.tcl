@@ -82,7 +82,7 @@ pull $sync_src ess {sync_lib sync_libs _lib_fetch_write _lib_registry_gone
 pull $scripts_src scripts {_valid_lib_name _lib_push_check lib_push lib_pull
     _manifest_libs _push_scan _push_engine _manifest_find_system
     _manifest_scripts_of _relkey _scan_local _lib_closure _lib_files_by_name
-    _resolve_lib _scan_requires _lib_local_status _derive_proto_type}
+    _resolve_lib _scan_requires _lib_local_status _derive_proto_type _registry_takes}
 
 # ---- stubs ------------------------------------------------------------
 

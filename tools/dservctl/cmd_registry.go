@@ -351,6 +351,19 @@ func runScriptSave(cfg *Config, args []string) int {
 
 	client := NewRegistryClient(cfg)
 
+	if isNamedSystemScript(scriptInfo{protocol: protocol, stype: scriptType}) {
+		manifest, err := client.GetManifest(cfg.Workgroup, system, version)
+		if err != nil {
+			PrintError("%v", err)
+			return 1
+		}
+		if !takesSystemScripts(manifest) {
+			PrintError("this registry's dserv-agent is too old to keep a system-level %q script (it would replace %s.tcl)",
+				scriptType, system)
+			return 1
+		}
+	}
+
 	// Get current checksum for conflict detection
 	expectedChecksum := ""
 	existing, err := client.GetScript(cfg.Workgroup, system, protocol, scriptType, version)

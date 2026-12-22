@@ -189,7 +189,7 @@ func runPush(cfg *Config, args []string) int {
 
 	// Step 4: If --add, scan for local-only files (new protocols/scripts)
 	if addNew {
-		localOnly, skippedDirs := findLocalOnlyScripts(dir, serverScripts)
+		localOnly, skippedDirs, misnamed := findLocalOnlyScripts(system, dir, serverScripts)
 		localOnly, held := holdDeletedUpstream(localOnly, goneUpstream)
 		reportHeldDeleted(system, dir, held)
 		for _, lo := range localOnly {
@@ -201,6 +201,7 @@ func runPush(cfg *Config, args []string) int {
 			})
 		}
 		reportSkippedDirs(skippedDirs)
+		reportMisnamed(system, misnamed)
 	}
 
 	if len(changed) == 0 && len(newScripts) == 0 {
@@ -219,13 +220,14 @@ func runPush(cfg *Config, args []string) int {
 		}
 		// Still report local-only if --add wasn't used
 		if !addNew {
-			localOnly, skippedDirs := findLocalOnlyScripts(dir, serverScripts)
+			localOnly, skippedDirs, misnamed := findLocalOnlyScripts(system, dir, serverScripts)
 			localOnly, held := holdDeletedUpstream(localOnly, goneUpstream)
 			reportHeldDeleted(system, dir, held)
 			if len(localOnly) > 0 {
 				fmt.Printf("%d local-only script(s) not pushed (use --add to include)\n", len(localOnly))
 			}
 			reportSkippedDirs(skippedDirs)
+			reportMisnamed(system, misnamed)
 		}
 		return 0
 	}
@@ -271,7 +273,11 @@ func runPush(cfg *Config, args []string) int {
 		if len(newScripts) > 0 {
 			fmt.Printf("Would add %d new script(s):\n", len(newScripts))
 			for _, n := range newScripts {
-				fmt.Printf("  + %s/%s ← %s\n", n.info.protocol, n.info.stype, n.relPath)
+				note := ""
+				if isNamedSystemScript(n.info) && manifest != nil && !takesSystemScripts(manifest) {
+					note = "  (will be refused: the registry's dserv-agent is too old for it)"
+				}
+				fmt.Printf("  + %s/%s ← %s%s\n", n.info.protocol, n.info.stype, n.relPath, note)
 			}
 		}
 		if len(missing) > 0 {
@@ -357,7 +363,17 @@ func runPush(cfg *Config, args []string) int {
 	}
 
 	// Step 7: Push new scripts
+	if manifest == nil {
+		// The system was created above; ask again for what the server takes.
+		manifest, _ = client.GetManifest(cfg.Workgroup, system, version)
+	}
 	for _, n := range newScripts {
+		if isNamedSystemScript(n.info) && !takesSystemScripts(manifest) {
+			PrintError("%s: not pushed. This registry's dserv-agent is too old to keep a system-level build script "+
+				"(it would replace %s.tcl); put it in a protocol folder, or update the registry", n.relPath, system)
+			errors++
+			continue
+		}
 		req := map[string]interface{}{
 			"content":          string(n.content),
 			"expectedChecksum": "", // new script, no prior checksum
@@ -434,14 +450,18 @@ type localOnlyScript struct {
 
 // findLocalOnlyScripts walks the local directory and returns scripts
 // that are not present in the server manifest, plus the names of any
-// subdirectories that were skipped for not being protocols.
-func findLocalOnlyScripts(dir string, serverScripts map[string]scriptInfo) ([]localOnlyScript, []string) {
-	var results []localOnlyScript
-	var skippedDirs []string
+// subdirectories that were skipped for not being protocols, and the files
+// skipped for their names.
+//
+// The registry stores a script by (protocol, type) and rebuilds its filename,
+// so a file whose name does not come back the same is stored as some OTHER
+// script: planko/notes.md was planko.tcl, bounce/bounce_loaders.txt was
+// bounce_loaders.tcl. Same rule as _push_scan's "canonical" on a rig.
+func findLocalOnlyScripts(system, dir string, serverScripts map[string]scriptInfo) (results []localOnlyScript, skippedDirs, misnamed []string) {
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return results, skippedDirs
+		return results, skippedDirs, misnamed
 	}
 
 	for _, entry := range entries {
@@ -469,11 +489,15 @@ func findLocalOnlyScripts(dir string, serverScripts map[string]scriptInfo) ([]lo
 				if _, exists := serverScripts[relPath]; exists {
 					continue
 				}
+				stype := deriveScriptType(proto, sub.Name())
+				if scriptFilename(system, proto, stype) != sub.Name() {
+					misnamed = append(misnamed, relPath)
+					continue
+				}
 				data, err := os.ReadFile(filepath.Join(dir, relPath))
 				if err != nil {
 					continue
 				}
-				stype := deriveScriptType(proto, sub.Name())
 				results = append(results, localOnlyScript{
 					info: scriptInfo{
 						protocol: proto,
@@ -494,11 +518,15 @@ func findLocalOnlyScripts(dir string, serverScripts map[string]scriptInfo) ([]lo
 			if _, exists := serverScripts[relPath]; exists {
 				continue
 			}
+			stype := deriveSystemScriptType(system, name)
+			if scriptFilename(system, "_", stype) != name {
+				misnamed = append(misnamed, relPath)
+				continue
+			}
 			data, err := os.ReadFile(filepath.Join(dir, relPath))
 			if err != nil {
 				continue
 			}
-			stype := deriveSystemScriptType(name)
 			results = append(results, localOnlyScript{
 				info: scriptInfo{
 					protocol: "_",
@@ -511,7 +539,7 @@ func findLocalOnlyScripts(dir string, serverScripts map[string]scriptInfo) ([]lo
 		}
 	}
 
-	return results, skippedDirs
+	return results, skippedDirs, misnamed
 }
 
 // reportSkippedDirs says what was NOT considered, so a helper directory is
@@ -526,6 +554,23 @@ func reportSkippedDirs(dirs []string) {
 	}
 	fmt.Printf("Skipped %d non-protocol %s (no <name>/<name>.tcl): %s\n",
 		len(dirs), noun, strings.Join(dirs, ", "))
+}
+
+// reportMisnamed lists files left out because the registry would store them
+// under another script's name.
+func reportMisnamed(system string, files []string) {
+	if len(files) == 0 {
+		return
+	}
+	const show = 8
+	list := files
+	more := ""
+	if len(list) > show {
+		more = fmt.Sprintf(" and %d more", len(list)-show)
+		list = list[:show]
+	}
+	fmt.Printf("Skipped %d file(s) not named as scripts (%s_<name>.tcl, or <protocol>_<name>.tcl in a protocol): %s%s\n",
+		len(files), system, strings.Join(list, ", "), more)
 }
 
 // deriveScriptType determines the registry script type from a protocol
@@ -568,23 +613,43 @@ func deriveScriptType(protocol, filename string) string {
 //	<system>_analyze.tcl  → "analyze"
 //	<system>_viewer.js    → "viewer"
 //
-// Since we don't know the system name here, we check for known suffixes.
+//	<system>_<suffix>.tcl → "<suffix>" (a build script, say)
 //
-// The _viewer case was missing, and "system" is the fallback: pushing a
-// system-level viewer with --add classified planko_viewer.js as (protocol
-// "", type "system"). The registry derives the filename from the type, so
-// that PUT lands on planko.tcl -- it overwrites the system script with
-// JavaScript. Caught staging a real cross-workgroup push of planko.
-func deriveSystemScriptType(filename string) string {
+// "" means the name follows none of these. It must never fall back to
+// "system": the registry derives the filename from the type, so that PUT
+// overwrites the system script. planko_viewer.js once landed on planko.tcl
+// that way, and so would have planko_hits.bank.tcl.
+func deriveSystemScriptType(system, filename string) string {
 	base := stripExtension(filename)
-	if strings.HasSuffix(base, "_extract") {
-		return "extract"
-	}
-	if strings.HasSuffix(base, "_analyze") {
-		return "analyze"
+	if base == system {
+		return "system"
 	}
 	if strings.HasSuffix(base, "_viewer") {
 		return "viewer"
 	}
-	return "system"
+	if strings.HasPrefix(base, system+"_") {
+		return base[len(system)+1:]
+	}
+	return ""
+}
+
+// isNamedSystemScript reports a system-level script of a type that only a
+// registry with systemScripts in its manifest can store. An older one files
+// it under the system script's own name, and rigs that sync it lose theirs.
+func isNamedSystemScript(info scriptInfo) bool {
+	if info.protocol != "" && info.protocol != "_" && info.protocol != "_system" {
+		return false
+	}
+	switch info.stype {
+	case "system", "extract", "analyze", "viewer":
+		return false
+	}
+	return true
+}
+
+// takesSystemScripts reports whether the registry that sent this manifest can
+// store the scripts isNamedSystemScript describes.
+func takesSystemScripts(manifest map[string]interface{}) bool {
+	v, _ := manifest["systemScripts"].(bool)
+	return v
 }

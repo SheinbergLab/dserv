@@ -340,6 +340,27 @@ func (r *ESSRegistry) GetScript(systemID int64, protocol, scriptType string) (*E
 	return s, nil
 }
 
+// checkSystemOverwrite refuses to replace a system's main script for a client
+// that does not say which version it is replacing. dservctl before 2026-12-22
+// sent every system-level file it did not recognize that way (`push --add`
+// with a build script, or data, beside planko.tcl). The first save over a
+// scaffolded script is exempt: that is how a new system's own script arrives.
+func checkSystemOverwrite(tx *sql.Tx, script, existing *ESSScript) error {
+	if script.Protocol != "" || script.Type != ScriptTypeSystem {
+		return nil
+	}
+	var saves int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM ess_script_history WHERE script_id = ?`,
+		existing.ID).Scan(&saves); err != nil {
+		return err
+	}
+	if saves == 0 {
+		return nil
+	}
+	return fmt.Errorf("conflict: %s is already here, and this save does not say which version it replaces. "+
+		"An older dservctl does this for any file it does not recognize beside it: update dservctl", existing.Filename)
+}
+
 func (r *ESSRegistry) SaveScript(script *ESSScript, expectedChecksum, comment string) error {
 	if err := checkContentSize(script.Filename, script.Content); err != nil {
 		return err
@@ -365,6 +386,11 @@ func (r *ESSRegistry) SaveScript(script *ESSScript, expectedChecksum, comment st
 	if existing != nil {
 		if expectedChecksum != "" && existing.Checksum != expectedChecksum {
 			return fmt.Errorf("conflict: script was modified (expected %s, got %s)", expectedChecksum[:8], existing.Checksum[:8])
+		}
+		if expectedChecksum == "" && existing.Checksum != script.Checksum {
+			if err := checkSystemOverwrite(tx, script, existing); err != nil {
+				return err
+			}
 		}
 		// Save to history
 		_, err = tx.Exec(`INSERT INTO ess_script_history (script_id, content, checksum, saved_at, saved_by, comment)

@@ -37,6 +37,9 @@ type SystemManifest struct {
 	Version   string                `json:"version"`
 	UpdatedAt int64                 `json:"updatedAt"`
 	Scripts   []ScriptManifestEntry `json:"scripts"`
+	// This server names system-level scripts of any type (see
+	// scriptFilename). A client must not send one to a server without it.
+	SystemScripts bool `json:"systemScripts"`
 }
 
 // GetManifest returns checksums for all scripts in a system version
@@ -62,6 +65,8 @@ func (r *ESSRegistry) GetManifest(workgroup, system, version string) (*SystemMan
 		System:    system,
 		Version:   sys.Version,
 		UpdatedAt: sys.UpdatedAt.Unix(),
+
+		SystemScripts: true,
 	}
 
 	for rows.Next() {
@@ -182,6 +187,8 @@ func (r *ESSRegistry) handleManifest(w http.ResponseWriter, req *http.Request) {
 		"systems":   manifests,
 		"libs":      libs,
 		"timestamp": time.Now().Unix(),
+
+		"systemScripts": true, // as in SystemManifest
 	})
 }
 

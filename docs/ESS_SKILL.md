@@ -62,6 +62,8 @@ dservctl resources push worlds.dgz planko/ricochet \
 set g [dg_read [ess::resource worlds.dgz]]
 ```
 
+- Do push the script that makes the data, as `<protocol>_<name>.tcl` in the
+  protocol's folder (`docs/ESS_SYNC_README.md`, "Script names").
 - `ess::resource NAME` returns a local path: the protocol's resource
   first, then the system's (push to `SYSTEM` alone for a system-wide one).
 - Rigs fetch resources when they sync, by SHA-256, and the hash goes into

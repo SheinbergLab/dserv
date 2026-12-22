@@ -75,7 +75,7 @@ pull $sync_src ess {sync_system _scripts_registry_gone _scripts_untracked _scrip
     _base_mark_deleted_upstream _base_restore_upstream _base_deleted_upstream
     _base_manifest_to_json _base_entries_json _json_str}
 pull $scripts_src scripts {_push_scan _manifest_find_system _manifest_scripts_of
-    _relkey _scan_local _derive_proto_type _dirty_scan_system _lib_closure
+    _relkey _scan_local _derive_proto_type _registry_takes _dirty_scan_system _lib_closure
     _lib_files_by_name _resolve_lib _scan_requires}
 
 # ---- stubs ------------------------------------------------------------
@@ -140,8 +140,12 @@ proc ::scripts::_manifest_fetch { {version main} {force 0} } {
         lappend scripts [dict create protocol $proto type $stype \
             filename [lindex $parts end] checksum [::sha256s $content]]
     }
-    return [dict create libs {} systems [list [dict create system sys scripts $scripts]]]
+    return [dict create libs {} systemScripts $::SYSTEM_SCRIPTS \
+        systems [list [dict create system sys scripts $scripts]]]
 }
+# what the registry's manifest says of itself: can it store a system-level
+# script of any type under its own name?
+set ::SYSTEM_SCRIPTS true
 
 proc sha256 { opt path } { lindex [exec shasum -a 256 $path] 0 }
 proc ::sha256s { s } {
@@ -334,6 +338,34 @@ check "a re-added script with new content is pulled over the unchanged copy" \
     {$got eq "bank v2" && [dict get $res pulled] == 1}
 check "...with the registry checksum as its base" \
     {[dict get $::MANIFEST entries p/p_bank.tcl checksum] eq [::sha256s "bank v2"]}
+
+# ---- names -------------------------------------------------------------
+
+# A system-level file is a script of its own only as <system>_<type>.tcl;
+# anything else must not reach the registry, which would file it under
+# another script's name (sys.tcl, for a system-level one).
+foreach f {sys_hits.bank.tcl other.bank.tcl p/p_std.bank.tcl p/stray.tcl} {
+    set fh [open [file join $SYS $f] w]; puts $fh "# $f"; close $fh
+}
+proc pushable {} {
+    set out {}
+    foreach e [dict get [scripts::_push_scan sys] new] {
+        if {[dict get $e canonical]} { lappend out [dict get $e relkey] }
+    }
+    return $out
+}
+set names [pushable]
+check "build scripts named for their system or protocol can be pushed" \
+    {"sys_hits.bank.tcl" in $names && "p/p_std.bank.tcl" in $names}
+check "files named otherwise cannot" \
+    {"other.bank.tcl" ni $names && "p/stray.tcl" ni $names}
+foreach v {false {}} {
+    set ::SYSTEM_SCRIPTS $v
+    set names [pushable]
+    check "an older registry gets no system-level build script ('$v')" \
+        {"sys_hits.bank.tcl" ni $names && "p/p_std.bank.tcl" in $names}
+}
+set ::SYSTEM_SCRIPTS true
 
 # An empty registry answer must never act on anything.
 set before $::MANIFEST
