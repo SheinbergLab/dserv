@@ -123,7 +123,7 @@ func (reg *ESSRegistry) handleCreateSandbox(w http.ResponseWriter, r *http.Reque
 	result, err := reg.db.Exec(`
 		INSERT INTO ess_systems (workgroup, name, version, description, author, forked_from, forked_at, created_at, updated_at, updated_by)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		workgroup, system, req.ToVersion, description, sourceAuthor, req.FromVersion, now, now, now, req.Username)
+		workgroup, system, req.ToVersion, description, sourceAuthor, req.FromVersion, now.Unix(), now.Unix(), now.Unix(), req.Username)
 
 	if err != nil {
 		http.Error(w, "Failed to create sandbox", http.StatusInternalServerError)
@@ -137,7 +137,7 @@ func (reg *ESSRegistry) handleCreateSandbox(w http.ResponseWriter, r *http.Reque
 		INSERT INTO ess_scripts (system_id, protocol, type, filename, content, checksum, updated_at, updated_by)
 		SELECT ?, protocol, type, filename, content, checksum, ?, ?
 		FROM ess_scripts WHERE system_id = ?`,
-		newSystemID, now, req.Username, sourceSystemID)
+		newSystemID, now.Unix(), req.Username, sourceSystemID)
 
 	if err != nil {
 		// Rollback - delete the system we just created
@@ -234,7 +234,7 @@ func (reg *ESSRegistry) handlePromoteSandbox(w http.ResponseWriter, r *http.Requ
 			INSERT INTO ess_systems (workgroup, name, version, description, author, forked_from, created_at, updated_at, updated_by)
 			SELECT workgroup, name, ?, description, author, ?, ?, ?, ?
 			FROM ess_systems WHERE id = ?`,
-			req.ToVersion, req.FromVersion, now, now, req.Username, sourceSystemID)
+			req.ToVersion, req.FromVersion, now.Unix(), now.Unix(), req.Username, sourceSystemID)
 
 		if err != nil {
 			http.Error(w, "Failed to create target version", http.StatusInternalServerError)
@@ -252,7 +252,7 @@ func (reg *ESSRegistry) handlePromoteSandbox(w http.ResponseWriter, r *http.Requ
 			INSERT INTO ess_script_history (script_id, content, checksum, saved_at, saved_by, comment)
 			SELECT id, content, checksum, ?, ?, ?
 			FROM ess_scripts WHERE system_id = ?`,
-			now, req.Username, fmt.Sprintf("Before promotion from %s", req.FromVersion), targetSystemID)
+			now.Unix(), req.Username, fmt.Sprintf("Before promotion from %s", req.FromVersion), targetSystemID)
 	}
 
 	// Delete old target scripts
@@ -263,7 +263,7 @@ func (reg *ESSRegistry) handlePromoteSandbox(w http.ResponseWriter, r *http.Requ
 		INSERT INTO ess_scripts (system_id, protocol, type, filename, content, checksum, updated_at, updated_by)
 		SELECT ?, protocol, type, filename, content, checksum, ?, ?
 		FROM ess_scripts WHERE system_id = ?`,
-		targetSystemID, now, req.Username, sourceSystemID)
+		targetSystemID, now.Unix(), req.Username, sourceSystemID)
 
 	if err != nil {
 		http.Error(w, "Failed to promote scripts", http.StatusInternalServerError)
@@ -275,7 +275,7 @@ func (reg *ESSRegistry) handlePromoteSandbox(w http.ResponseWriter, r *http.Requ
 		UPDATE ess_systems 
 		SET updated_at = ?, updated_by = ?, forked_from = ?
 		WHERE id = ?`,
-		now, req.Username, req.FromVersion, targetSystemID)
+		now.Unix(), req.Username, req.FromVersion, targetSystemID)
 
 	if err != nil {
 		http.Error(w, "Failed to update target metadata", http.StatusInternalServerError)
@@ -375,7 +375,7 @@ func (reg *ESSRegistry) handleSyncSandbox(w http.ResponseWriter, r *http.Request
 		INSERT INTO ess_script_history (script_id, content, checksum, saved_at, saved_by, comment)
 		SELECT id, content, checksum, ?, ?, ?
 		FROM ess_scripts WHERE system_id = ?`,
-		now, req.Username, fmt.Sprintf("Before sync from %s", req.FromVersion), targetSystemID)
+		now.Unix(), req.Username, fmt.Sprintf("Before sync from %s", req.FromVersion), targetSystemID)
 
 	// Delete target scripts
 	reg.db.Exec("DELETE FROM ess_scripts WHERE system_id = ?", targetSystemID)
@@ -385,7 +385,7 @@ func (reg *ESSRegistry) handleSyncSandbox(w http.ResponseWriter, r *http.Request
 		INSERT INTO ess_scripts (system_id, protocol, type, filename, content, checksum, updated_at, updated_by)
 		SELECT ?, protocol, type, filename, content, checksum, ?, ?
 		FROM ess_scripts WHERE system_id = ?`,
-		targetSystemID, now, req.Username, sourceSystemID)
+		targetSystemID, now.Unix(), req.Username, sourceSystemID)
 
 	if err != nil {
 		http.Error(w, "Failed to sync scripts", http.StatusInternalServerError)
@@ -397,7 +397,7 @@ func (reg *ESSRegistry) handleSyncSandbox(w http.ResponseWriter, r *http.Request
 		UPDATE ess_systems 
 		SET updated_at = ?, updated_by = ?
 		WHERE id = ?`,
-		now, req.Username, targetSystemID)
+		now.Unix(), req.Username, targetSystemID)
 
 	var scriptCount int
 	reg.db.QueryRow("SELECT COUNT(*) FROM ess_scripts WHERE system_id = ?", targetSystemID).Scan(&scriptCount)
@@ -472,7 +472,7 @@ func (reg *ESSRegistry) handleDeleteSandbox(w http.ResponseWriter, r *http.Reque
 	json.NewEncoder(w).Encode(response)
 }
 
-// GET /api/v1/ess/systems/{workgroup}/{system}/versions
+// GET /api/v1/ess/sandbox/{workgroup}/{system}/versions
 // Lists all versions of a system
 func (reg *ESSRegistry) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -480,7 +480,7 @@ func (reg *ESSRegistry) handleListVersions(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/ess/systems/"), "/")
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/ess/sandbox/"), "/")
 	if len(parts) < 3 {
 		http.Error(w, "Invalid path", http.StatusBadRequest)
 		return
@@ -507,9 +507,12 @@ func (reg *ESSRegistry) handleListVersions(w http.ResponseWriter, r *http.Reques
 	versions := []VersionInfo{}
 	for rows.Next() {
 		var v VersionInfo
-		if err := rows.Scan(&v.Version, &v.Description, &v.UpdatedAt, &v.UpdatedBy, &v.ScriptCount); err != nil {
-			continue
+		var updatedAt int64
+		if err := rows.Scan(&v.Version, &v.Description, &updatedAt, &v.UpdatedBy, &v.ScriptCount); err != nil {
+			http.Error(w, "Database error", http.StatusInternalServerError)
+			return
 		}
+		v.UpdatedAt = time.Unix(updatedAt, 0)
 		v.IsMain = (v.Version == "main")
 		v.IsSandbox = (v.Version != "main" && !strings.HasPrefix(v.Version, "v"))
 		versions = append(versions, v)

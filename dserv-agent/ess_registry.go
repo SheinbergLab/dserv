@@ -166,8 +166,27 @@ func (r *ESSRegistry) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_ess_history_script ON ess_script_history(script_id);
 	CREATE INDEX IF NOT EXISTS idx_ess_history_saved ON ess_script_history(script_id, saved_at DESC);
 	` + retiredSchema
-	_, err := r.db.Exec(schema)
-	return err
+	if _, err := r.db.Exec(schema); err != nil {
+		return err
+	}
+	return r.repairTextDates()
+}
+
+// repairTextDates turns dates stored as text into Unix seconds. The sandbox
+// handlers wrote them that way until 2026-12-23, and nothing could read the
+// rows back: one sandbox was enough to break a workgroup's system list.
+func (r *ESSRegistry) repairTextDates() error {
+	for _, c := range [][2]string{
+		{"ess_systems", "forked_at"}, {"ess_systems", "created_at"}, {"ess_systems", "updated_at"},
+		{"ess_scripts", "updated_at"}, {"ess_script_history", "saved_at"},
+	} {
+		if _, err := r.db.Exec(fmt.Sprintf(
+			`UPDATE %[1]s SET %[2]s = COALESCE(CAST(strftime('%%s', %[2]s) AS INTEGER), 0) WHERE typeof(%[2]s) = 'text'`,
+			c[0], c[1])); err != nil {
+			return fmt.Errorf("repairing %s.%s: %w", c[0], c[1], err)
+		}
+	}
+	return nil
 }
 
 func (r *ESSRegistry) lockCleanupLoop() {

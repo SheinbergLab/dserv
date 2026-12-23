@@ -197,19 +197,6 @@ func TestSandboxesAndRetiredNames(t *testing.T) {
 		t.Errorf("deleting a sandbox retired %q", got)
 	}
 
-	// The sandbox handlers store dates as text, which nothing can read back
-	// (a bug of their own); put integers there so the rest can be tested.
-	fixDates := func() {
-		for _, q := range []string{
-			`UPDATE ess_systems SET created_at = 0, updated_at = 0, forked_at = NULL`,
-			`UPDATE ess_scripts SET updated_at = 0`} {
-			if _, err := f.reg.db.Exec(q); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	fixDates()
-
 	// A sandbox from before the delete cannot carry the script back.
 	f.want(200, "DELETE", "script/wg/planko/chain/protocol", "", nil)
 	code, _ := f.call("POST", "sandbox/wg/planko/promote", "", map[string]string{"fromVersion": "dev", "toVersion": "main", "username": "t"})
