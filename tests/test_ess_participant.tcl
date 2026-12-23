@@ -224,6 +224,7 @@ proc send { interp script } {
 
 namespace eval ess_queues {
     variable flush_delay_ms 0
+    variable start_delay_s 0
     variable logged {}
     variable state
     proc log { level msg } { lappend ::ess_queues::logged "$level $msg" }
@@ -247,7 +248,8 @@ namespace eval ess_queues {
 }
 
 foreach p { ess_start start_run load_current_item participant_needed
-            on_ess_participant publish_state } { pull_q $p }
+            on_ess_participant publish_state next_position clear_marks
+            start_delay begin_run seconds_left } { pull_q $p }
 
 proc qstatus {} {
     regexp {"status":"([^"]*)"} $::DP(queues/state) -> v

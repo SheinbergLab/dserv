@@ -44,6 +44,12 @@ namespace eval ::ess_queues {
         datafile_open   0
         hold            ""
         resume          ""
+        done            {}
+        stopped         {}
+        cut_short       0
+        marks_for       ""
+        start_at        0
+        remaining       0
     }
     
     # Status values:
@@ -55,10 +61,93 @@ namespace eval ::ess_queues {
     #   paused       - manually paused
     #   needs_subject - waiting for a participant id (ess::set_participant);
     #                   state(resume) says whether the load or the run waits
-    #   between_runs - between repeats or items
+    #   between_runs - the item's runs are over, its file closed; waiting
+    #                  for a pause_after or for someone to start the next
     #   finished     - queue complete
+    #
+    # done / stopped: positions run to completion / closed before that, in
+    # this pass through the queue. A fresh start, a reset or another
+    # participant (marks_for) clears them.
     
     variable flush_delay_ms 750
+
+    # seconds between opening a person's run and starting it: time to get
+    # from the control page to the display (setting: queue start_delay)
+    variable start_delay_s 5
+}
+
+# =============================================================================
+# Which items have been run
+# =============================================================================
+
+proc ::ess_queues::clear_marks {} {
+    variable state
+    set state(done) {}
+    set state(stopped) {}
+    set state(cut_short) 0
+    set state(marks_for) ""
+}
+
+# The current item is over: every repeat run, or closed early (cut_short)
+proc ::ess_queues::mark_item {} {
+    variable state
+    set pos $state(position)
+    foreach k {done stopped} {
+        set state($k) [lsearch -all -inline -not -exact $state($k) $pos]
+    }
+    set k [expr {$state(cut_short) ? "stopped" : "done"}]
+    set state($k) [lsort -integer [concat $state($k) $pos]]
+    set state(marks_for) ""
+    catch { set state(marks_for) [dservGet ess/participant] }
+}
+
+# The item that comes after this one: the first later one not done, or -1.
+# Earlier ones are never next: a queue started partway skipped them on purpose.
+proc ::ess_queues::next_position {} {
+    variable state
+    for {set p [expr {$state(position) + 1}]} {$p < $state(total_items)} {incr p} {
+        if {$p ni $state(done)} { return $p }
+    }
+    return -1
+}
+
+proc ::ess_queues::goto_position {pos} {
+    variable state
+    set state(position) $pos
+    set state(status) loading
+    publish_state
+    load_current_item
+}
+
+# =============================================================================
+# Time to get ready
+# =============================================================================
+
+# Seconds to wait before starting the run just opened. Only a subject that
+# takes a participant id is a person who may be running themself.
+proc ::ess_queues::start_delay {} {
+    variable start_delay_s
+    if {[catch {send ess {::ess::subject_takes_participant $::ess::subject_base}} person] ||
+        ![string is true -strict $person]} { return 0 }
+    return $start_delay_s
+}
+
+# Whole seconds left before a run starts, or of a pause_after; else 0
+proc ::ess_queues::seconds_left {} {
+    variable state
+    set ms 0
+    if {$state(status) eq "running" && $state(start_at) > 0} {
+        set ms [expr {$state(start_at) - [clock milliseconds]}]
+    } elseif {$state(status) eq "between_runs" && $state(pause_until) > 0} {
+        set ms [expr {1000*$state(pause_until) - [clock milliseconds]}]
+    }
+    return [expr {$ms > 0 ? int(ceil($ms/1000.0)) : 0}]
+}
+
+proc ::ess_queues::ess_is_running {} {
+    set s ""
+    catch { set s [dservGet ess/status] }
+    return [expr {$s eq "running"}]
 }
 
 # =============================================================================
@@ -618,6 +707,7 @@ proc ::ess_queues::run_single {config_name args} {
     set state(current_config_name) $config_name
     set state(current_repeat_count) 1
     set state(current_pause_after) 0
+    clear_marks
     set state(run_count) 0
     set state(global_run) 0
     set state(pause_until) 0
@@ -719,6 +809,7 @@ proc ::ess_queues::queue_start {queue_name args} {
     set state(project_name) $project
     set state(position) $start_position
     set state(total_items) $item_count
+    clear_marks
     set state(run_count) 0
     set state(global_run) 0
     set state(current_config_id) 0
@@ -767,6 +858,7 @@ proc ::ess_queues::queue_stop {} {
         pause_until     0
         run_started     0
     }
+    clear_marks
     
     publish_state
 }
@@ -816,32 +908,63 @@ proc ::ess_queues::queue_skip {} {
     if {$state(status) eq "running"} {
         ess_stop
         close_datafile
+        set state(cut_short) 1
+        mark_item
     }
     
     set state(run_count) 0
     advance_position
 }
 
-proc ::ess_queues::queue_next {} {
+# Go on: the current item's next repeat, else the next item not yet done
+# (next_position). -position N goes to that item instead, done or not.
+proc ::ess_queues::queue_next {args} {
     variable state
     
     if {$state(status) eq "idle"} {
         error "No active queue"
     }
+
+    set position ""
+    foreach {opt val} $args {
+        switch -- $opt {
+            -position { set position $val }
+            default   { error "unknown option: $opt" }
+        }
+    }
+    if {$position ne "" && (![string is integer -strict $position] ||
+            $position < 0 || $position >= $state(total_items))} {
+        error "No item at position $position"
+    }
     
     if {$state(status) eq "running"} {
         ess_stop
         close_datafile
+        if {$position ne "" || $state(run_count) >= $state(current_repeat_count)} {
+            set state(cut_short) 1
+            mark_item
+        }
+    } elseif {$state(status) in {between_runs finished}} {
+        # a click on a page that has not caught up: same rule as any load
+        set why [::ess::configs::load_blocker]
+        if {$why ne ""} { error "Cannot start the next run: $why" }
     }
     
     set state(run_started) 0
+    set state(pause_until) 0
     
-    if {$state(run_count) < $state(current_repeat_count)} {
+    if {$position ne ""} {
+        goto_position $position
+    } elseif {$state(run_count) < $state(current_repeat_count)} {
         set state(status) ready
         publish_state
         start_run
+    } elseif {[set next [next_position]] >= 0} {
+        goto_position $next
     } else {
-        advance_position
+        log info "Queue complete"
+        set state(status) finished
+        publish_state
     }
 }
 
@@ -864,6 +987,7 @@ proc ::ess_queues::queue_reset {} {
     close_datafile
     
     # Reset to beginning but keep queue active
+    clear_marks
     set state(position) 0
     set state(run_count) 0
     set state(current_config_id) 0
@@ -883,8 +1007,10 @@ proc ::ess_queues::run_close {} {
     }
     
     if {$state(status) eq "running"} {
+        set state(start_at) 0
         # Signal run complete - this triggers the normal state machine flow
         # (flushing, datafile close, advance/idle)
+        set state(cut_short) 1
         dservSet ess/run_state complete
         return
     }
@@ -892,6 +1018,7 @@ proc ::ess_queues::run_close {} {
     log info "Closing run: $state(current_config_name) (position $state(position))"
     
     # Close any open datafile
+    set was $state(status)
     close_datafile
     
     # For single config runs, go to idle
@@ -911,6 +1038,9 @@ proc ::ess_queues::run_close {} {
         return
     }
     
+    # a run that had just completed; one that never started leaves no mark
+    if {$was eq "flushing"} { mark_item }
+
     # Check if there's pause_after time
     if {$state(current_pause_after) > 0} {
         set state(status) between_runs
@@ -958,6 +1088,7 @@ proc ::ess_queues::load_current_item {} {
     set state(current_repeat_count) $repeat_count
     set state(current_pause_after) $pause_after
     set state(run_count) 0
+    set state(cut_short) 0
     
     log info "Loading config: $config_name (repeats: $repeat_count)"
 
@@ -1011,6 +1142,7 @@ proc ::ess_queues::start_run {} {
         return
     }
     
+    set state(start_at) 0
     incr state(run_count)
     incr state(global_run)
     
@@ -1029,6 +1161,8 @@ proc ::ess_queues::start_run {} {
     if {$state(auto_start)} {
         set state(status) running
         set state(run_started) [clock seconds]
+        set wait [start_delay]
+        if {$wait > 0} { set state(start_at) [expr {[clock milliseconds] + 1000*$wait}] }
         publish_state
         # Overwrite any RETAINED ess/run_state before starting: a stale
         # "complete" from an earlier session, re-emitted during the start
@@ -1037,25 +1171,34 @@ proc ::ess_queues::start_run {} {
         # 2026-08-04, office-stim). The truth is ours to stamp here; the
         # session sets "complete" itself when it genuinely finishes.
         dservSet ess/run_state running
-        if {![ess_start]} {
-            # Refused (juice low, no stim): hold the run rather than abandon
-            # it. The datafile stays open and the queue stays `running`,
-            # exactly the manual-Go state below, so a human who fixes the
-            # cause and presses Go continues this run and the queue carries
-            # on from its completion. state(hold) (mirrored from ess/hold)
-            # is what the Queues tab shows meanwhile.
-            # read the datapoint, not state(hold): its change script is
-            # queued behind this very call and has not run yet
-            set why ""
-            catch { set why [dservGet ess/hold] }
-            if {$why eq ""} { set why "ESS refused to start" }
-            log warning "Run held, waiting for Go: $why"
+        if {$wait > 0} {
+            log info "Starting in $wait s"      ;# tick carries on
+            return
         }
+        begin_run
     } else {
         set state(status) running
         set state(run_started) [clock seconds]
         publish_state
         log info "Datafile open, waiting for manual start (Go)"
+    }
+}
+
+# Start ESS on the run that is open
+proc ::ess_queues::begin_run {} {
+    if {![ess_start]} {
+        # Refused (juice low, no stim): hold the run rather than abandon
+        # it. The datafile stays open and the queue stays `running`,
+        # exactly the manual-Go state below, so a human who fixes the
+        # cause and presses Go continues this run and the queue carries
+        # on from its completion. state(hold) (mirrored from ess/hold)
+        # is what the Queues tab shows meanwhile.
+        # read the datapoint, not state(hold): its change script is
+        # queued behind this very call and has not run yet
+        set why ""
+        catch { set why [dservGet ess/hold] }
+        if {$why eq ""} { set why "ESS refused to start" }
+        log warning "Run held, waiting for Go: $why"
     }
 }
 
@@ -1251,6 +1394,11 @@ proc ::ess_queues::participant_needed {subj} {
 # carries on from where it stopped.
 proc ::ess_queues::on_ess_participant {id} {
     variable state
+    # what the last participant ran says nothing about this one
+    if {$id ne "" && $state(marks_for) ni [list "" $id]} {
+        clear_marks
+        publish_state
+    }
     if {$state(status) ne "needs_subject" || $id eq ""} return
     log info "Participant $id bound, continuing"
     set resume $state(resume)
@@ -1269,10 +1417,31 @@ proc ::ess_queues::on_ess_participant {id} {
 proc ::ess_queues::tick {} {
     variable state
     
+    # a countdown on the page
+    if {$state(status) in {running between_runs} && [seconds_left] != $state(remaining)} {
+        publish_state
+    }
+
     switch $state(status) {
+        running {
+            if {$state(start_at) > 0} {
+                if {[ess_is_running]} {
+                    # someone pressed Go rather than wait
+                    set state(start_at) 0
+                    publish_state
+                } elseif {[clock milliseconds] >= $state(start_at)} {
+                    set state(start_at) 0
+                    publish_state
+                    begin_run
+                }
+            }
+        }
         flushing {
             if {[clock milliseconds] >= $state(flush_until)} {
                 close_datafile
+                if {$state(run_count) >= $state(current_repeat_count)} {
+                    mark_item
+                }
                 
                 if {$state(current_pause_after) > 0 && 
                     $state(run_count) >= $state(current_repeat_count)} {
@@ -1287,6 +1456,9 @@ proc ::ess_queues::tick {} {
                     # Single config run complete - go idle
                     set state(status) idle
                     set state(current_config_name) ""
+                } elseif {[next_position] < 0} {
+                    log info "Queue complete"
+                    set state(status) finished
                 } else {
                     set state(status) between_runs
                 }		    
@@ -1298,6 +1470,10 @@ proc ::ess_queues::tick {} {
                 set state(pause_until) 0
                 if {$state(auto_advance)} {
                     advance_position
+                } elseif {[next_position] < 0} {
+                    log info "Queue complete"
+                    set state(status) finished
+                    publish_state
                 }
             }
         }
@@ -1345,8 +1521,10 @@ proc ::ess_queues::publish_state {} {
     dservSet queues/repeat_count $state(current_repeat_count)
     dservSet queues/global_run $state(global_run)
     
+    set state(remaining) [seconds_left]
+
     # Combined JSON for JS clients
-    set json "{\"status\":\"$state(status)\",\"queue_name\":\"$state(queue_name)\",\"project_name\":\"$state(project_name)\",\"position\":$state(position),\"total_items\":$state(total_items),\"current_config\":\"$state(current_config_name)\",\"run_count\":$state(run_count),\"repeat_total\":$state(current_repeat_count),\"auto_start\":$state(auto_start),\"auto_advance\":$state(auto_advance),\"hold\":\"[string map {\\ \\\\ \" \\\" \n { } \t { }} $state(hold)]\"}"
+    set json "{\"status\":\"$state(status)\",\"queue_name\":\"$state(queue_name)\",\"project_name\":\"$state(project_name)\",\"position\":$state(position),\"total_items\":$state(total_items),\"current_config\":\"$state(current_config_name)\",\"run_count\":$state(run_count),\"repeat_total\":$state(current_repeat_count),\"auto_start\":$state(auto_start),\"auto_advance\":$state(auto_advance),\"auto_datafile\":$state(auto_datafile),\"done\":\[[join $state(done) ,]\],\"stopped\":\[[join $state(stopped) ,]\],\"next_position\":[next_position],\"pause_remaining\":$state(remaining),\"hold\":\"[string map {\\ \\\\ \" \\\" \n { } \t { }} $state(hold)]\"}"
 
     dservSet queues/state $json
 }

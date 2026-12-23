@@ -1532,7 +1532,8 @@ class ESSControl {
 
             const configName = item.dataset.name;
             const isThisConfig = configName === currentConfig;
-            const isActive = isThisConfig && queueStatus !== 'idle';
+            // between_runs / finished: its file is already closed
+            const isActive = isThisConfig && !['idle', 'finished', 'between_runs'].includes(queueStatus);
 
             // Kept enabled while blocked so the title actually appears.
             // A disabled control swallows its tooltip. The click handlers
@@ -4503,7 +4504,14 @@ class ESSControl {
                     repeat_total: parseInt(state.repeat_total) || 1,
                     pause_remaining: parseInt(state.pause_remaining) || 0,
                     auto_start: parseInt(state.auto_start) || 0,
-                    auto_advance: parseInt(state.auto_advance) || 0
+                    auto_advance: parseInt(state.auto_advance) || 0,
+                    auto_datafile: parseInt(state.auto_datafile) || 0,
+                    hold: state.hold || '',
+                    // positions run to completion / closed early, and the
+                    // one Start Run goes to between runs (-1: none left)
+                    done: Array.isArray(state.done) ? state.done : [],
+                    stopped: Array.isArray(state.stopped) ? state.stopped : [],
+                    next_position: Number.isInteger(state.next_position) ? state.next_position : -1
                 };
                 
                 // Handle (single) pseudo-queue specially - this is a single config run
@@ -4615,7 +4623,14 @@ class ESSControl {
      * Render queue status display
      */
     renderQueueStatus() {
-        const qs = this.state.queueState;
+        let qs = this.state.queueState;
+        // another queue picked while the last one waits or is over: its own
+        // status, not the last one's
+        if (['between_runs', 'finished'].includes(qs.status) && this.state.selectedQueue &&
+                qs.queue_name !== this.state.selectedQueue) {
+            qs = { ...qs, status: 'idle', done: [], repeat_total: 1, pause_remaining: 0,
+                   total_items: this.state.queueItems.length };
+        }
         const essLoading = this.state.essStatus === 'loading';
         
         // Status text with styling
@@ -4632,14 +4647,30 @@ class ESSControl {
             statusEl.classList.add('held');
             statusEl.title = 'Set a participant ID (Setup tab) to continue';
         } else if (qs.status === 'between_runs') {
-            statusEl.textContent = 'waiting';
+            // the run is over and its file closed: say so, and what is next
+            const outcome = this.queueOutcome(qs.position);
+            const next = this.state.queueItems[qs.next_position];
+            statusEl.textContent = `${qs.current_config || 'run'} ${outcome || 'closed'}` +
+                (next ? `, next: ${next.config_name}` : '');
             statusEl.classList.add('waiting');
+        } else if (qs.status === 'flushing') {
+            statusEl.textContent = 'saving...';
+            statusEl.classList.add('loading');
+        } else if (qs.status === 'running' && qs.pause_remaining > 0 && !this.state.essRunning) {
+            statusEl.textContent = `${qs.current_config || 'run'} starts in ${qs.pause_remaining} s`;
+            statusEl.classList.add('ready');
+            statusEl.title = 'Go starts it now; Close Run cancels';
         } else if (qs.status === 'running' && qs.hold && !this.state.essRunning) {
             // run open but ESS refused Go / paused itself (ess/hold):
             // the unattended-queue state someone needs to notice
             statusEl.textContent = 'held';
             statusEl.classList.add('held');
             statusEl.title = qs.hold;
+        } else if (qs.status === 'running' && !this.state.essRunning) {
+            // not started yet, or stopped partway: either way still open
+            statusEl.textContent = qs.auto_datafile ? 'file open, press Go' : 'press Go';
+            statusEl.classList.add('waiting');
+            statusEl.title = 'Go starts or continues this run; Close Run ends it';
         } else {
             statusEl.textContent = qs.status;
             if (qs.status === 'running') {
@@ -4653,10 +4684,9 @@ class ESSControl {
             }
         }
         
-        // Progress - cap at total_items when finished
+        // Progress - runs finished, not where the queue stands
         if (qs.total_items > 0) {
-            const displayPos = Math.min(qs.position + 1, qs.total_items);
-            this.elements.queueProgress.textContent = `${displayPos}/${qs.total_items}`;
+            this.elements.queueProgress.textContent = `${qs.done.length} of ${qs.total_items} done`;
         } else {
             this.elements.queueProgress.textContent = '--/--';
         }
@@ -4670,7 +4700,7 @@ class ESSControl {
         }
         
         // Countdown (for pause_after delays)
-        if (qs.pause_remaining > 0) {
+        if (qs.pause_remaining > 0 && qs.status !== 'running') {
             this.elements.queueCountdownRow.style.display = '';
             this.elements.queueCountdown.textContent = `${qs.pause_remaining}s`;
         } else {
@@ -4679,8 +4709,17 @@ class ESSControl {
     }
     
     /**
-     * Update queue control button states
+     * How the run at this position of the active queue ended: 'saved'
+     * ('done' when the queue records no file), 'stopped early', or ''
      */
+    queueOutcome(position) {
+        const qs = this.state.queueState;
+        if (qs.queue_name !== this.state.selectedQueue) return '';
+        if (qs.done.includes(position)) return qs.auto_datafile ? 'saved' : 'done';
+        if (qs.stopped.includes(position)) return 'stopped early';
+        return '';
+    }
+
     /**
      * Update queue control button states
      * All run controls require ESS to be stopped (not running, not loading)
@@ -4711,6 +4750,10 @@ class ESSControl {
         const canStartRun = this.state.selectedQueue && hasItems && (isIdle || isFinished || isBetweenRuns) &&
             !essBusy && !this.state.currentDatafile;
         this.elements.queueBtnStartRun.disabled = !canStartRun;
+        // between runs it goes on to the next one: name it
+        const next = isBetweenRuns && qs.queue_name === this.state.selectedQueue
+            ? this.state.queueItems[qs.next_position] : null;
+        this.elements.queueBtnStartRun.textContent = next ? `▶ Start ${next.config_name}` : '▶ Start Run';
         
         // Close Run: enabled when run is active (file open) and ESS is stopped (not running, not loading)
         // This works for both queue runs and single runs
@@ -4780,17 +4823,27 @@ class ESSControl {
         }
         
         playlist.innerHTML = items.map((item, idx) => {
-            const isCurrent = qs.status !== 'idle' && qs.status !== 'finished' && qs.position === idx;
+            // current = open now. A run that is over is not: its file is closed
+            const isActiveQueue = isSingleRun || qs.queue_name === this.state.selectedQueue;
+            const isCurrent = isActiveQueue && qs.position === idx &&
+                !['idle', 'finished', 'between_runs'].includes(qs.status);
+            const isNext = isActiveQueue && qs.status === 'between_runs' && qs.next_position === idx;
+            const outcome = isCurrent ? '' : this.queueOutcome(idx);
             const repeatInfo = item.repeat_count > 1 ? `×${item.repeat_count}` : '';
             const pauseInfo = item.pause_after > 0 ? `⏱${item.pause_after}s` : '';
             
             let statusClass = '';
             if (isCurrent) statusClass = 'current';
+            else if (isNext) statusClass = 'next';
+            else if (outcome) statusClass = outcome === 'stopped early' ? 'stopped' : 'done';
+            const outcomeHtml = outcome
+                ? `<span class="ess-queue-item-outcome">${outcome === 'stopped early' ? '' : '✓ '}${outcome}</span>`
+                : (isNext ? '<span class="ess-queue-item-outcome">next</span>' : '');
             
             // Current config gets a close button, others get play button
             const buttonHtml = isCurrent
                 ? `<button class="ess-queue-item-close" data-position="${idx}" title="Close run">■</button>`
-                : `<button class="ess-queue-item-play" data-position="${idx}" title="Start run at this config">▶</button>`;
+                : `<button class="ess-queue-item-play" data-position="${idx}" title="${outcome ? 'Run this one again (new data file)' : 'Start this run'}">▶</button>`;
             
             // For single config, show simpler display
             if (isSingleConfig) {
@@ -4799,6 +4852,7 @@ class ESSControl {
                         ${buttonHtml}
                         <span class="ess-queue-item-name">${this.escapeHtml(item.config_name)}</span>
                         ${repeatInfo ? `<span class="ess-queue-item-repeat">${repeatInfo}</span>` : ''}
+                        ${outcomeHtml}
                         ${isCurrent && qs.run_count > 0 ? `<span class="ess-queue-item-run">run ${qs.run_count}</span>` : ''}
                     </div>
                 `;
@@ -4813,6 +4867,7 @@ class ESSControl {
                         ${repeatInfo ? `<span class="ess-queue-item-repeat">${repeatInfo}</span>` : ''}
                         ${pauseInfo ? `<span class="ess-queue-item-pause">${pauseInfo}</span>` : ''}
                     </span>
+                    ${outcomeHtml}
                     ${isCurrent && qs.run_count > 0 ? `<span class="ess-queue-item-run">run ${qs.run_count}</span>` : ''}
                 </div>
             `;
@@ -4898,6 +4953,8 @@ class ESSControl {
                 this.state.queueItems = [];
             }
             this.renderQueuePlaylist();
+            this.renderQueueStatus();
+            this.updateQueueControls();
         } catch (e) {
             console.error('Failed to load queue items:', e);
             this.state.queueItems = [];
@@ -4928,9 +4985,10 @@ class ESSControl {
     
     /**
      * Start a run at the current (or specified) position
-     * - If queue is between_runs: advance to next item via queue_next
-     * - If queue is idle/finished: start fresh via queue_start
-     * @param {number|null} position - Position to start at, or null for current position
+     * - Between runs: queue_next, to the row clicked or else the next one
+     * - Finished: a clicked row is one more run of this pass (queue_next)
+     * - Otherwise: start fresh via queue_start
+     * @param {number|null} position - The row clicked, or null (Start Run button)
      */
     async startRun(position = null) {
         if (!this.state.selectedQueue) return;
@@ -4942,15 +5000,18 @@ class ESSControl {
         const qs = this.state.queueState;
         
         try {
-            if (qs.status === 'between_runs') {
-                // Queue is active, advance to next item
-                this.emit('log', { message: `Advancing to next run`, level: 'info' });
-                await this.sendConfigCommandAsync('queue_next');
+            const sameQueue = qs.queue_name === this.state.selectedQueue;
+            if (sameQueue && (qs.status === 'between_runs' ||
+                    (qs.status === 'finished' && position !== null))) {
+                this.emit('log', { message: position === null ? 'Starting next run' : `Starting run ${position + 1}`, level: 'info' });
+                await this.sendConfigCommandAsync(position === null ? 'queue_next' : `queue_next -position ${position}`);
             } else {
+                // another queue was picked while the last one waited
+                if (qs.status === 'between_runs') await this.sendConfigCommandAsync('queue_stop');
                 // Fresh start (idle or finished)
                 let pos = position;
                 if (pos === null) {
-                    pos = (qs.status === 'finished' || qs.status === 'idle') ? 0 : qs.position;
+                    pos = 0;
                 }
                 
                 this.emit('log', { message: `Starting run: ${this.state.selectedQueue} at position ${pos}`, level: 'info' });
@@ -4993,7 +5054,7 @@ class ESSControl {
         }
         
         const qs = this.state.queueState;
-        const isIdle = qs.status === 'idle' || qs.status === 'finished' || qs.queue_name !== this.state.selectedQueue;
+        const isIdle = qs.status === 'idle' || qs.queue_name !== this.state.selectedQueue;
         
         if (isIdle) {
             // Just reload items

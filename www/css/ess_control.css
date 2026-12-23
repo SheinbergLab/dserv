@@ -4514,6 +4514,10 @@ select.ess-param-select {
 
 .ess-queue-controls .ess-state-btn {
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     padding: 6px 4px;
     font-size: 10px;
 }
@@ -4593,6 +4597,37 @@ select.ess-param-select {
     background: rgba(74, 222, 128, 0.15);
     border-left: 3px solid var(--ess-success);
     padding-left: 7px;
+}
+
+/* the run Start Run goes to */
+.ess-queue-item.next {
+    border-left: 3px solid var(--ess-accent);
+    padding-left: 7px;
+}
+
+/* over, file closed */
+.ess-queue-item.done .ess-queue-item-name,
+.ess-queue-item.stopped .ess-queue-item-name {
+    color: var(--ess-text-muted);
+}
+
+.ess-queue-item-outcome {
+    font-size: 9px;
+    font-weight: 500;
+    color: var(--ess-text-muted);
+    flex-shrink: 0;
+}
+
+.ess-queue-item.done .ess-queue-item-outcome {
+    color: var(--ess-success);
+}
+
+.ess-queue-item.stopped .ess-queue-item-outcome {
+    color: var(--ess-warning);
+}
+
+.ess-queue-item.next .ess-queue-item-outcome {
+    color: var(--ess-accent);
 }
 
 .ess-queue-item-position {

@@ -285,6 +285,24 @@ proc on_ess_run_state_change {dpoint data} {
 dservAddExactMatch ess/run_state
 dpointSetScript ess/run_state on_ess_run_state_change
 
+# time for a person to get from this page to the display
+proc queue_start_delay_check {v} {
+    if {![string is integer -strict $v] || $v < 0 || $v > 60} {
+        error "whole seconds, 0 to 60"
+    }
+    return $v
+}
+proc queue_start_delay_apply {v} { set ::ess_queues::start_delay_s $v }
+
+package require settings
+settings::declare queue start_delay -default 5 -type int \
+    -doc "seconds a queue waits, data file open, before it starts a run whose
+subject is a person (one who takes a participant id): time to get
+from the control page to the display. Go starts at once, Close Run
+cancels. 0 is no wait. Other subjects never wait." \
+    -validate {queue_start_delay_check} -apply {queue_start_delay_apply}
+queue_start_delay_apply [settings::get queue start_delay]
+
 # a held run (juice low, no stim) shows on the Queues tab
 proc on_ess_hold_change {dpoint data} {
     ::ess_queues::on_ess_hold $data
@@ -720,8 +738,8 @@ proc queue_skip {} {
 }
 
 # Advance to next run (respects repeats)
-proc queue_next {} {
-    ::ess_queues::queue_next
+proc queue_next {args} {
+    ::ess_queues::queue_next {*}$args
 }
 
 # Reset queue to beginning (position 0, idle state)
