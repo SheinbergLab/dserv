@@ -115,6 +115,15 @@ func runSubjectsGet(cfg *Config, args []string) int {
 }
 
 func runSubjectsAdd(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "subjects add <name> [--display N] [--species S] [--inactive] [--description D]",
+		min:   1, max: 1,
+		values: []string{"--display", "-d", "--species", "-s", "--description"},
+		flags:  []string{"--inactive"},
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -174,6 +183,13 @@ func runSubjectsAdd(cfg *Config, args []string) int {
 }
 
 func runSubjectsRemove(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "subjects remove <name>",
+		min:   1, max: 1,
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -194,6 +210,13 @@ func runSubjectsRemove(cfg *Config, args []string) int {
 }
 
 func runSubjectsSeed(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "subjects seed",
+		min:   0, max: 0,
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}

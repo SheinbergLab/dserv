@@ -126,9 +126,11 @@ func runMesh(cfg *Config, args []string) int {
 
 // runService controls dserv or other systemd services.
 func runService(cfg *Config, args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl service <start|stop|restart|status> [service-name]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "service <start|stop|restart|status> [service-name]",
+		min:   1, max: 2,
+	}); !ok {
+		return rc
 	}
 
 	action := args[0]
@@ -195,8 +197,14 @@ func runComponents(cfg *Config, args []string) int {
 		case "check":
 			return runComponentCheck(cfg, client)
 		case "update":
+			if rc, ok := checkArgs(args[1:], argSpec{usage: "components update"}); !ok {
+				return rc
+			}
 			return runComponentUpdateAll(cfg, client, "update")
 		case "repair":
+			if rc, ok := checkArgs(args[1:], argSpec{usage: "components repair"}); !ok {
+				return rc
+			}
 			return runComponentUpdateAll(cfg, client, "repair")
 		}
 	}
@@ -402,9 +410,12 @@ func runComponentUpdateLegacy(cfg *Config, client *AgentClient) int {
 }
 
 func runComponentInstall(cfg *Config, client *AgentClient, args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl components install <component-id> [--asset ASSET]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "components install <component-id> [--asset ASSET]",
+		min:   1, max: 1,
+		values: []string{"--asset"},
+	}); !ok {
+		return rc
 	}
 
 	componentID := args[0]

@@ -161,6 +161,14 @@ func fileSHA256(path string) (string, int64, error) {
 }
 
 func runResourcesPush(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "resources push <file> <system>[/<protocol>] [--name N] [--kind K] [-m MSG] [--meta JSON | --meta-file FILE]",
+		min:   2, max: 2, anywhere: true,
+		values: []string{"--name", "--kind", "--meta", "--meta-file", "--comment", "-m"},
+	}); !ok {
+		return rc
+	}
+
 	var file, target, name, kind, comment, meta string
 	for i := 0; i < len(args); i++ {
 		next := func() string {
@@ -355,6 +363,14 @@ func runResourcesPull(cfg *Config, args []string) int {
 }
 
 func runResourcesRm(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "resources rm <system>[/<protocol>]/<name> [-m MSG]",
+		min:   1, max: 1, anywhere: true,
+		values: []string{"--comment", "-m"},
+	}); !ok {
+		return rc
+	}
+
 	var addr, comment string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {

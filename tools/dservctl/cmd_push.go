@@ -32,10 +32,19 @@ type scriptInfo struct {
 // since this tree synced them (see planScriptsGone); --restore-deleted
 // includes them, for re-adding a deleted script on purpose.
 func runPush(cfg *Config, args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl push <system> [--dir DIR] [--version V] [--comment MSG] [--dry-run] [--add [--restore-deleted]]\n")
+	if len(args) > 0 && (args[0] == "--all" || args[0] == "-a") {
+		PrintError("push operates on a single system (e.g., dservctl push prf --dir ./prf)")
 		return 2
 	}
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "push <system> [--dir DIR] [--version V] [--comment MSG] [--dry-run] [--add [--restore-deleted]]",
+		min:   1, max: 1,
+		values: []string{"--dir", "-d", "--version", "--comment", "-m"},
+		flags:  []string{"--dry-run", "-n", "--add", "--restore-deleted"},
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -44,10 +53,6 @@ func runPush(cfg *Config, args []string) int {
 	}
 
 	system := strings.TrimRight(args[0], "/")
-	if system == "--all" || system == "-a" {
-		PrintError("push operates on a single system (e.g., dservctl push prf --dir ./prf)")
-		return 2
-	}
 	dir := "."
 	version := ""
 	comment := ""

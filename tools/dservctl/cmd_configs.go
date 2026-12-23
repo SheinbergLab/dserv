@@ -536,6 +536,13 @@ func configsLocalGet(cfg *Config, args []string) int {
 
 // configsPush triggers a push via the dserv configs subprocess.
 func configsPush(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "configs push <project>",
+		min:   1, max: 1,
+	}); !ok {
+		return rc
+	}
+
 	project := ""
 	if len(args) > 0 {
 		project = args[0]
@@ -562,6 +569,14 @@ func configsPush(cfg *Config, args []string) int {
 
 // configsPull triggers a pull via the dserv configs subprocess.
 func configsPull(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "configs pull <project> [--overwrite]",
+		min:   1, max: 1,
+		flags: []string{"--overwrite", "-f"},
+	}); !ok {
+		return rc
+	}
+
 	project := ""
 	overwrite := false
 	if len(args) > 0 {

@@ -66,10 +66,13 @@ func runSystems(cfg *Config, args []string) int {
 }
 
 func runSystemDelete(cfg *Config, args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl systems delete <system> [--workgroup WG]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "systems delete <system> [--workgroup WG]",
+		min:   1, max: 1,
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -183,10 +186,13 @@ func runScripts(cfg *Config, args []string) int {
 }
 
 func runDeleteProtocol(cfg *Config, args []string) int {
-	if len(args) < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl scripts delete-protocol <system> <protocol>\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "scripts delete-protocol <system> <protocol>",
+		min:   2, max: 2,
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -292,10 +298,14 @@ func runScriptGet(cfg *Config, args []string) int {
 }
 
 func runScriptSave(cfg *Config, args []string) int {
-	if len(args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl script save <system> <protocol> <type> [--file FILE] [--comment MSG] [--version V]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "script save <system> <protocol> <type> [--file FILE] [--comment MSG] [--version V]",
+		min:   3, max: 3,
+		values: []string{"--version", "--file", "-f", "--comment", "-m"},
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -406,10 +416,14 @@ func runScriptSave(cfg *Config, args []string) int {
 }
 
 func runScriptDelete(cfg *Config, args []string) int {
-	if len(args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl script delete <system> <protocol> <type> [--dir DIR]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "script delete <system> <protocol> <type> [--dir DIR]",
+		min:   3, max: 3,
+		values: []string{"--dir", "-d"},
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -550,10 +564,13 @@ func runTemplates(cfg *Config, args []string) int {
 }
 
 func runTemplateAdd(cfg *Config, args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl templates add <template-name> [--workgroup WG]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "templates add <template-name> [--workgroup WG]",
+		min:   1, max: 1,
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -580,11 +597,11 @@ func runTemplateAdd(cfg *Config, args []string) int {
 }
 
 func runTemplateSeed(cfg *Config, args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl templates seed <path> [system...]\n")
-		fmt.Fprintf(os.Stderr, "\nSeeds templates from a filesystem directory into the _templates workgroup.\n")
-		fmt.Fprintf(os.Stderr, "If no systems are specified, all found systems are imported.\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "templates seed <path> [system...]\n  Seeds the _templates workgroup from a directory; with no systems, all found are imported.",
+		min:   1, max: -1,
+	}); !ok {
+		return rc
 	}
 
 	sourcePath := args[0]

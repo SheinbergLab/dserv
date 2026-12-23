@@ -35,10 +35,14 @@ func runSandbox(cfg *Config, args []string) int {
 }
 
 func runSandboxCreate(cfg *Config, args []string) int {
-	if len(args) < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl sandbox create <system> <version> [--from VERSION] [--comment MSG]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "sandbox create <system> <version> [--from VERSION] [--comment MSG]",
+		min:   2, max: 2,
+		values: []string{"--from", "--comment", "-m"},
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -84,10 +88,14 @@ func runSandboxCreate(cfg *Config, args []string) int {
 }
 
 func runSandboxPromote(cfg *Config, args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl sandbox promote <system> [--from VERSION] [--to VERSION] [--comment MSG]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "sandbox promote <system> --from VERSION [--to VERSION] [--comment MSG]",
+		min:   1, max: 1,
+		values: []string{"--from", "--to", "--comment", "-m"},
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -143,10 +151,14 @@ func runSandboxPromote(cfg *Config, args []string) int {
 }
 
 func runSandboxSync(cfg *Config, args []string) int {
-	if len(args) < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl sandbox sync <system> <version> [--from VERSION]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "sandbox sync <system> <version> [--from VERSION]",
+		min:   2, max: 2,
+		values: []string{"--from"},
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -183,10 +195,13 @@ func runSandboxSync(cfg *Config, args []string) int {
 }
 
 func runSandboxDelete(cfg *Config, args []string) int {
-	if len(args) < 2 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl sandbox delete <system> <version>\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "sandbox delete <system> <version>",
+		min:   2, max: 2,
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}

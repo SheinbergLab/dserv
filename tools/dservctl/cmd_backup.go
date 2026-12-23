@@ -71,6 +71,13 @@ func runBackupList(cfg *Config, args []string) int {
 }
 
 func runBackupCreate(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "backup create",
+		min:   0, max: 0,
+	}); !ok {
+		return rc
+	}
+
 	client := NewRegistryClient(cfg)
 	result, err := client.CreateBackup()
 	if err != nil {

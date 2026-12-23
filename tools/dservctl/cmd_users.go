@@ -103,6 +103,14 @@ func runUsersGet(cfg *Config, args []string) int {
 }
 
 func runUsersAdd(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "users add <username> [--name N] [--email E] [--role R]",
+		min:   1, max: 1,
+		values: []string{"--name", "-n", "--email", "-e", "--role", "-r"},
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -159,6 +167,13 @@ func runUsersAdd(cfg *Config, args []string) int {
 }
 
 func runUsersRemove(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "users remove <username>",
+		min:   1, max: 1,
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}

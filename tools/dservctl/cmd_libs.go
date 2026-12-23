@@ -15,7 +15,7 @@ func runLibs(cfg *Config, args []string) int {
 		fmt.Fprintf(os.Stderr, "Usage:\n")
 		fmt.Fprintf(os.Stderr, "  dservctl libs list                              List libs in registry\n")
 		fmt.Fprintf(os.Stderr, "  dservctl libs sync [--dir DIR]                  Pull libs to local directory\n")
-		fmt.Fprintf(os.Stderr, "  dservctl libs push [--dir DIR] [-m MSG]         Push changed libs to registry\n")
+		fmt.Fprintf(os.Stderr, "  dservctl libs push [--dir DIR] [-m MSG] [-n]    Push changed libs to registry\n")
 		fmt.Fprintf(os.Stderr, "  dservctl libs status [--dir DIR]                Compare local vs registry\n")
 		fmt.Fprintf(os.Stderr, "  dservctl libs delete [--dry-run] [--yes] [--dir DIR] [--match GLOB]... [NAME]...\n")
 		fmt.Fprintf(os.Stderr, "                                                  Delete libs from the registry (permanent)\n")
@@ -86,6 +86,15 @@ func runLibsList(cfg *Config, args []string) int {
 }
 
 func runLibsSync(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "libs sync [--dir DIR] [--dry-run] [--force]",
+		min:   0, max: 0,
+		values: []string{"--dir", "-d"},
+		flags:  []string{"--dry-run", "-n", "--force", "-f"},
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -121,6 +130,15 @@ func runLibsSync(cfg *Config, args []string) int {
 }
 
 func runLibsPush(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "libs push [--dir DIR] [-m MSG] [--dry-run]\n  Pushes every changed .tm in DIR (default: lib) to the registry.",
+		min:   0, max: 0,
+		values: []string{"--dir", "-d", "--comment", "-m"},
+		flags:  []string{"--dry-run", "-n"},
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}

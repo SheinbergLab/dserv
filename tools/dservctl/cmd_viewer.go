@@ -192,10 +192,14 @@ func viewerGet(cfg *Config, args []string) int {
 
 // viewerPush uploads a viewer script from a local JS file.
 func viewerPush(cfg *Config, args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl viewer push <system> [protocol] -f FILE [-m COMMENT]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "viewer push <system> [protocol] -f FILE [-m COMMENT]",
+		min:   1, max: 2,
+		values: []string{"--file", "-f", "--comment", "-m"},
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -307,10 +311,13 @@ func viewerPush(cfg *Config, args []string) int {
 
 // viewerDelete removes a viewer script.
 func viewerDelete(cfg *Config, args []string) int {
-	if len(args) == 0 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl viewer delete <system> [protocol]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "viewer delete <system> [protocol]",
+		min:   1, max: 2,
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}
@@ -344,6 +351,15 @@ func viewerDelete(cfg *Config, args []string) int {
 //   dservctl viewer sync --dir www/viewers              — sync all viewers
 //   dservctl viewer sync planko --dir www/viewers       — sync one system
 func viewerSync(cfg *Config, args []string) int {
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "viewer sync [system] --dir DIR [--dry-run]",
+		min:   0, max: 1,
+		values: []string{"--dir", "-d"},
+		flags:  []string{"--dry-run", "-n"},
+	}); !ok {
+		return rc
+	}
+
 	if !requireWorkgroup(cfg) {
 		return 2
 	}

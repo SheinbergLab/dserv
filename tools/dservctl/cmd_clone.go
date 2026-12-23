@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -25,10 +24,15 @@ var pkgRequireRe = regexp.MustCompile(`(?m)^\s*package\s+require\s+(?:-exact\s+)
 //	    [--from-system NAME] [--protocol P | --protocols P1,P2]
 //	    [--with-libs] [--dry-run]
 func runClone(cfg *Config, args []string) int {
-	if len(args) < 1 {
-		fmt.Fprintf(os.Stderr, "Usage: dservctl clone <system> --from-workgroup SRC [--as NAME] [--protocol P | --protocols P1,P2] [--with-libs] [--dry-run]\n")
-		return 2
+	if rc, ok := checkArgs(args, argSpec{
+		usage: "clone <system> --from-workgroup SRC [--as NAME] [--from-system NAME] [--protocol P | --protocols P1,P2] [--with-libs] [--dry-run]",
+		min:   1, max: 1,
+		values: []string{"--from-workgroup", "--from-wg", "--from-system", "--as", "--protocol", "--protocols"},
+		flags:  []string{"--with-libs", "--dry-run", "-n"},
+	}); !ok {
+		return rc
 	}
+
 	if !requireWorkgroup(cfg) { // target workgroup
 		return 2
 	}
