@@ -19,6 +19,7 @@
 #                 ?-include_libs 0|1? ?-add 0|1?  -> scripts/push_result
 #   scripts::lib_push <file.tm> ?-user U? ?-force 0|1?  -> scripts/push_result
 #   scripts::lib_pull <file.tm>                -> scripts/sync_result
+#   scripts::prune <system>|lib <file> ?<file>...?  -> scripts/sync_result
 #   scripts::diff <system> <protocol> <type>   -> scripts/diff
 #   scripts::lib_diff <filename>               -> scripts/diff
 #   scripts::history <system> <protocol> <type> ?limit? -> scripts/history
@@ -27,9 +28,11 @@
 #   scripts::status                            -> scripts/status
 #
 # Preview JSON matches the shape the ess_control Sync modal expects:
-# per-group {to_pull[] skipped[] extra[] unchanged} where to_pull entries
-# carry the 3-way decision (pull|conflict|cold) and skipped means
-# keep_local. push_preview: {system systemExists changed[] new[] missing[]
+# per-group {to_pull[] skipped[] extra[] gone[] gone_edited[] unchanged}
+# where to_pull entries carry the 3-way decision (pull|conflict|cold) and
+# skipped means keep_local. gone / gone_edited are files deleted from the
+# registry since this tree synced them (unchanged / edited here); they are
+# never in extra, which is files the registry has not had. push_preview: {system systemExists changed[] new[] missing[]
 # unchanged libs[]}.
 #
 # The 3-way base-manifest machinery, file writes, and displacement all
@@ -359,7 +362,38 @@ namespace eval scripts {
 
     # ── Preview classification ──────────────────────────────────────
 
-    proc _system_preview {system server_scripts} {
+    # Files of one group that were synced here and have since been deleted
+    # from the registry: {prune {...} edited {...}}, keyed like the group's
+    # base manifest. The rule is ess_sync's (and so dservctl prune's); this
+    # adds when it may be asked at all:
+    #   - never against an empty registry list, which is far more likely a
+    #     bad response than a registry that deleted everything;
+    #   - only for version main, the one the base manifest describes;
+    #   - never for a system that ships with dserv (.nosync).
+    #
+    proc _gone_scripts {system server_scripts {version main}} {
+        set none [dict create prune {} edited {} vanished {}]
+        if {[dict size $server_scripts] == 0 || $version ne "main" ||
+            [_excluded $system]} { return $none }
+        set project $::ess::current(project)
+        return [ess::_scripts_registry_gone \
+            [file join $::ess::system_path $project $system] \
+            [ess::_base_manifest_read [ess::_base_manifest_path $project $system]] \
+            $server_scripts]
+    }
+
+    proc _gone_libs {server_libs} {
+        if {[dict size $server_libs] == 0} {
+            return [dict create prune {} edited {} vanished {}]
+        }
+        set project $::ess::current(project)
+        return [ess::_lib_registry_gone \
+            [file join $::ess::system_path $project lib] \
+            [ess::_base_manifest_read [ess::_base_lib_manifest_path $project]] \
+            $server_libs]
+    }
+
+    proc _system_preview {system server_scripts {version main}} {
         set project $::ess::current(project)
         set sys_dir [file join $::ess::system_path $project $system]
         set local [_scan_local $sys_dir]
@@ -393,10 +427,15 @@ namespace eval scripts {
                 lappend to_pull $entry
             }
         }
+        set gone [_gone_scripts $system $server_scripts $version]
+        set gone_all [concat [dict get $gone prune] [dict get $gone edited]]
         dict for {relkey path} $local {
-            if {![dict exists $server_scripts $relkey]} { lappend extra $relkey }
+            if {[dict exists $server_scripts $relkey] || $relkey in $gone_all} continue
+            lappend extra $relkey
         }
-        return [dict create to_pull $to_pull skipped $skipped extra $extra unchanged $unchanged]
+        return [dict create to_pull $to_pull skipped $skipped extra $extra \
+            gone [dict get $gone prune] gone_edited [dict get $gone edited] \
+            unchanged $unchanged]
     }
 
     proc _libs_preview {server_libs} {
@@ -426,11 +465,16 @@ namespace eval scripts {
             }
         }
         set extra {}
+        set gone [_gone_libs $server_libs]
+        set gone_all [concat [dict get $gone prune] [dict get $gone edited]]
         foreach f [glob -nocomplain -directory $lib_dir *.tm] {
             set fname [file tail $f]
-            if {![dict exists $server_libs $fname]} { lappend extra $fname }
+            if {[dict exists $server_libs $fname] || $fname in $gone_all} continue
+            lappend extra $fname
         }
-        return [dict create to_pull $to_pull skipped $skipped extra $extra unchanged $unchanged]
+        return [dict create to_pull $to_pull skipped $skipped extra $extra \
+            gone [dict get $gone prune] gone_edited [dict get $gone edited] \
+            unchanged $unchanged]
     }
 
     # ── JSON emission (yajl: dict_to_json cannot express arrays of
@@ -466,6 +510,10 @@ namespace eval scripts {
         _obj_array $obj [dict get $p skipped]
         $obj string extra
         _str_array $obj [dict get $p extra]
+        $obj string gone
+        _str_array $obj [dict get $p gone]
+        $obj string gone_edited
+        _str_array $obj [dict get $p gone_edited]
         $obj string unchanged number [dict get $p unchanged]
         $obj map_close
     }
@@ -514,7 +562,7 @@ namespace eval scripts {
                 if {![dict exists $sys_m system]} continue
                 set name [dict get $sys_m system]
                 dict set systems $name \
-                    [_system_preview $name [_manifest_scripts_of $sys_m]]
+                    [_system_preview $name [_manifest_scripts_of $sys_m] $version]
             }
         }
 
@@ -936,11 +984,22 @@ namespace eval scripts {
         set project $::ess::current(project)
         set f [file join $::ess::system_path $project lib $filename]
         if {![file exists $f]} { error "lib/$filename not found locally" }
-        if {![dict exists $server_libs $filename]} { return new }
+        set manifest [ess::_base_manifest_read [ess::_base_lib_manifest_path $project]]
+        if {![dict exists $server_libs $filename]} {
+            # A base entry means the registry had this lib when it was last
+            # synced here: it was deleted, not never pushed. Sending it back
+            # would undo the delete for every rig (_push_scan has the same
+            # rule for scripts).
+            if {[ess::_base_entry_get $manifest $filename] ne "" && !$force} {
+                error "lib/$filename was deleted from the registry since this\
+                    rig synced it -- not pushed back (lib_push -force 1\
+                    restores it on purpose)"
+            }
+            return new
+        }
 
         set local_cs [sha256 -file $f]
         set reg_cs [dict get $server_libs $filename]
-        set manifest [ess::_base_manifest_read [ess::_base_lib_manifest_path $project]]
         set decision [ess::_base_decide \
             [ess::_base_entry_get $manifest $filename] $local_cs $reg_cs]
         switch -- $decision {
@@ -1362,6 +1421,11 @@ namespace eval scripts {
             filename $filename checksum $reg_cs]
         set mpath [ess::_base_manifest_path $project $system]
         set manifest [ess::_base_manifest_read $mpath]
+        if {$reg_cs eq "" && ([ess::_base_entry_get $manifest $relkey] ne "" ||
+                              [ess::_base_deleted_upstream $manifest $relkey])} {
+            error "$relkey was deleted from the registry since this rig synced\
+                it -- not pushed back"
+        }
         set cs [_put_script $system $project $entry $user $comment $manifest]
         ess::_base_entry_set manifest $relkey $cs main $user
         ess::_base_manifest_write $mpath $manifest
@@ -1538,7 +1602,9 @@ namespace eval scripts {
     # <timestamp>_<flattened-relpath> like .sync_displaced entries.
     # Files synced with the registry are refused: stash is for local
     # leftovers (old _settings files, abandoned fragments), not for
-    # deleting tracked scripts. The periodic scan empties trash entries
+    # deleting tracked scripts. A file the registry has since deleted is a
+    # leftover too, edited or not. scripts::prune moves the unedited ones
+    # of a system in one go. The periodic scan empties trash entries
     # older than ~30 days; scripts::trash_list shows what's waiting.
     # Restore by hand: mv the file back and rename.
     #
@@ -1554,31 +1620,39 @@ namespace eval scripts {
         set src [file join $root $relpath]
         if {![file isfile $src]} { error "not a file: $relpath" }
 
-        # Refuse anything the registry knows about (tracked in a base
-        # manifest) — those are managed by sync, not the trash can.
+        # Refuse anything the registry has (tracked in a base manifest) --
+        # those are managed by sync, not the trash can. A tracked file the
+        # registry no longer has may go; its record goes with it.
         set parts [file split $relpath]
-        if {[lindex $parts 0] eq "lib"} {
-            set manifest [ess::_base_manifest_read \
-                [ess::_base_lib_manifest_path $project]]
+        set group [lindex $parts 0]
+        if {$group eq "lib"} {
+            set mpath [ess::_base_lib_manifest_path $project]
             set key [file tail $relpath]
         } else {
-            set manifest [ess::_base_manifest_read \
-                [ess::_base_manifest_path $project [lindex $parts 0]]]
+            set mpath [ess::_base_manifest_path $project $group]
             set key [join [lrange $parts 1 end] /]
         }
-        if {[ess::_base_entry_get $manifest $key] ne ""} {
-            error "$relpath is synced with the registry — delete it through\
-                sync tools, not the trash"
+        set manifest [ess::_base_manifest_read $mpath]
+        set tracked [expr {[ess::_base_entry_get $manifest $key] ne ""}]
+        if {$tracked} {
+            set gone {prune {} edited {}}
+            catch { set gone [_gone_now $group] }
+            if {$key ni [concat [dict get $gone prune] [dict get $gone edited]]} {
+                error "$relpath is synced with the registry — delete it through\
+                    sync tools, not the trash"
+            }
+        }
+        if {$tracked || [ess::_base_deleted_upstream $manifest $key]} {
+            set why [_in_use $group $key]
+            if {$why ne ""} { error $why }
+            set tracked 1
         }
 
-        set trash_dir [file join $root .trash]
-        if {![file exists $trash_dir]} {
-            ess::paths::mkdir_matching_owner $trash_dir
+        set dst [_trash_move $relpath]
+        if {$tracked} {
+            ess::_base_entry_unset manifest $key
+            ess::_base_manifest_write $mpath $manifest
         }
-        set stamp [clock format [clock seconds] -format "%Y%m%d_%H%M%S"]
-        set flat [string map {/ _} $relpath]
-        set dst [file join $trash_dir "${stamp}_${flat}"]
-        file rename $src $dst
 
         catch { dirty }
         ess::ess_info "Stashed $relpath -> .trash/[file tail $dst]" "scripts"
@@ -1593,6 +1667,144 @@ namespace eval scripts {
         set json [$obj get]
         $obj delete
         return $json
+    }
+
+    # Move <project>/<relpath> into .trash; returns the new path. The rename
+    # refuses to replace an existing trash entry.
+    proc _trash_move {relpath} {
+        set root [file join $::ess::system_path $::ess::current(project)]
+        set trash_dir [file join $root .trash]
+        if {![file exists $trash_dir]} {
+            ess::paths::mkdir_matching_owner $trash_dir
+        }
+        set stamp [clock format [clock seconds] -format "%Y%m%d_%H%M%S"]
+        set dst [file join $trash_dir "${stamp}_[string map {/ _} $relpath]"]
+        file rename [file join $root $relpath] $dst
+        return $dst
+    }
+
+    # ── Clean up files the registry deleted ─────────────────────────
+    #
+    # Sync never deletes a local file, so a script or lib deleted from the
+    # registry stays in every tree that synced it. prune moves the UNEDITED
+    # copies to .trash (as stash does: recoverable for ~30 days) and drops
+    # their base records. It is the Sync dialog's `dservctl scripts prune` /
+    # `libs prune`, by the same rule.
+    #
+    # The caller names the files, normally the ones the operator was shown.
+    # Each is checked again here against a fresh registry manifest, and one
+    # that is no longer prunable (edited since, back on the registry) is
+    # left alone and reported.
+    #
+
+    # The gone files of a group ("lib" or a system) as of a fresh manifest.
+    proc _gone_now {group} {
+        set data [_manifest_fetch main 1]
+        if {$group eq "lib"} {
+            set libs [_manifest_libs $data]
+            if {[dict size $libs] == 0} {
+                error "the registry lists no libs; refusing to clean up\
+                    against an empty list"
+            }
+            return [_gone_libs $libs]
+        }
+        lassign [_manifest_find_system $data $group] exists sys_entry
+        if {!$exists} { error "system '$group' is not on the registry" }
+        set scripts [_manifest_scripts_of $sys_entry]
+        if {[dict size $scripts] == 0} {
+            error "the registry lists no scripts for $group; refusing to\
+                clean up against an empty list"
+        }
+        return [_gone_scripts $group $scripts]
+    }
+
+    # Why a file must stay put for now, or "": an experiment is running, or
+    # the file belongs to the loaded system (or is a lib it requires).
+    proc _in_use {group key} {
+        if {[_ess_running]} {
+            return "Cannot clean up while an experiment is running"
+        }
+        set loaded ""
+        catch {
+            if {[dservExists ess/system]} { set loaded [dservGet ess/system] }
+        }
+        if {$loaded eq ""} { return "" }
+        if {$group eq $loaded} {
+            return "$group is loaded -- load another system first"
+        }
+        if {$group eq "lib" && $key in [_lib_closure $loaded]} {
+            return "lib/$key is used by the loaded system ($loaded)"
+        }
+        return ""
+    }
+
+    proc prune {group args} {
+        variable state
+        # Exactly one scripts/sync_result publication per invocation.
+        if {[catch {
+            _require_registry
+            if {![llength $args]} { error "prune: name the files to clean up" }
+            if {$group eq "" || [string match .* $group] ||
+                [llength [file split $group]] != 1} {
+                error "invalid system '$group'"
+            }
+            if {$state ne "idle"} { error "scripts subprocess busy ($state)" }
+            set project $::ess::current(project)
+            if {$group eq "lib"} {
+                set mpath [ess::_base_lib_manifest_path $project]
+            } else {
+                set mpath [ess::_base_manifest_path $project $group]
+                set why [_in_use $group ""]
+                if {$why ne ""} { error $why }
+            }
+            ess::_refuse_foreign_tree "clean up $group" \
+                [list [ess::_manifest_workgroup $mpath]] $mpath
+            if {[_ess_running]} {
+                error "Cannot clean up while an experiment is running"
+            }
+            set gone [_gone_now $group]
+        } err]} {
+            _publish_result sync_result [dict create op prune system $group \
+                pruned 0 errors [list $err]]
+            error $err
+        }
+
+        set manifest [ess::_base_manifest_read $mpath]
+        set pruned 0
+        set errors {}
+        foreach key [lsort -unique $args] {
+            if {$key ni [dict get $gone prune]} {
+                if {$key in [dict get $gone edited]} {
+                    lappend errors "$key: edited here, left in place"
+                } else {
+                    lappend errors "$key: not a removed file, left in place"
+                }
+                continue
+            }
+            if {$group eq "lib"} {
+                set why [_in_use lib $key]
+                if {$why ne ""} { lappend errors $why; continue }
+            }
+            if {[catch { _trash_move $group/$key } err]} {
+                lappend errors "$key: $err"
+                continue
+            }
+            ess::_base_entry_unset manifest $key
+            incr pruned
+            ess::ess_info "Cleaned up $group/$key -> .trash/[file tail $err]" "scripts"
+            # A protocol directory this emptied goes too. Without -force
+            # `file delete` refuses a directory that still holds anything.
+            if {$group ne "lib" && [llength [file split $key]] > 1} {
+                catch {
+                    file delete [file dirname [file join $::ess::system_path \
+                        $project $group $key]]
+                }
+            }
+        }
+        if {$pruned} { ess::_base_manifest_write $mpath $manifest }
+        catch { dirty }
+        return [_publish_result sync_result [dict create op prune system $group \
+            pruned $pruned errors $errors]]
     }
 
     proc trash_list {} {

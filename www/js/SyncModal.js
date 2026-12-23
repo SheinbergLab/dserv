@@ -5,7 +5,9 @@
  * status with per-file diff/history views and an inline push section
  * (commit message, include-libs, Push). Shared libs also have per-file
  * push/pull links (scripts::lib_push / lib_pull), so a lib-only fix can
- * be synced without a system push.
+ * be synced without a system push. Files deleted from the cloud since
+ * this rig synced them get their own group, and one click moves a
+ * system's unedited ones to .trash (scripts::prune).
  *
  * Backed by the `scripts` subprocess (lib/ess_scripts-1.0.tm): previews,
  * pulls, pushes, diffs, history, and the user roster all run there, so
@@ -30,6 +32,7 @@ class SyncModal {
         this.expandedKey = null; // currently expanded row key, or null
         this.loading = false;
 
+        this._notice = null;     // {text, error} shown once above the table
         this._rowFiles = {};     // { [rowKey]: file-entry array } for diff/history actions
         this._overlay = null;
     }
@@ -46,6 +49,7 @@ class SyncModal {
         this.pushPreviews = {};
         this.expandedKey = null;
         this._rowFiles = {};
+        this._notice = null;
 
         this._buildModal();
         document.body.appendChild(this._overlay);
@@ -232,6 +236,12 @@ class SyncModal {
                 e.stopPropagation();
                 this._onHistoryVersion(version.dataset.row, parseInt(version.dataset.idx, 10),
                     version.dataset.checksum);
+                return;
+            }
+            const cleanBtn = e.target.closest('.ess-sync-clean-btn');
+            if (cleanBtn) {
+                e.stopPropagation();
+                this._executeClean(cleanBtn.dataset.key ? [cleanBtn.dataset.key] : this._cleanableKeys());
                 return;
             }
             const pushBtn = e.target.closest('.ess-sync-push-btn');
@@ -518,6 +528,8 @@ class SyncModal {
         const toPull = data?.to_pull || [];
         const skipped = data?.skipped || [];
         const extra = data?.extra || [];
+        const gone = data?.gone || [];
+        const goneEdited = data?.gone_edited || [];
         const unchanged = data?.unchanged || 0;
         const files = [];
         let conflicts = 0;
@@ -571,19 +583,44 @@ class SyncModal {
             });
         }
 
+        // Deleted from the cloud since this rig synced them. Unedited ones
+        // go through the group's Clean up button; an edited one is somebody's
+        // work, so it only gets its own stash link. Neither is pushable.
+        for (const relkey of gone) {
+            files.push({
+                label: prefix + relkey, where: 'gone', badge: '',
+                title: 'Removed from the cloud; unchanged here since it was synced.',
+                kind: isLibs ? 'lib' : 'script',
+                system, gone: true, diffable: false, decision: 'gone', relkey
+            });
+        }
+        for (const relkey of goneEdited) {
+            files.push({
+                label: prefix + relkey, where: 'gone', badge: 'you changed it',
+                title: 'Removed from the cloud, but edited here. Kept unless you stash it.',
+                kind: isLibs ? 'lib' : 'script',
+                system, gone: true, goneEdited: true, diffable: false, decision: 'gone', relkey,
+                stashable: true,
+                stashPath: isLibs ? `lib/${relkey}` : `${system}/${relkey}`
+            });
+        }
+
         // Push-needed edits lead, then conflicts, then cloud pulls;
         // untracked strays render last (collapsed by the file list).
-        const rank = f => f.untracked ? 3
+        const rank = f => f.untracked ? 4 : f.gone ? 3
             : (f.where === 'conflict' ? 1 : (f.where === 'cloud' ? 2 : 0));
         files.sort((a, b) => (rank(a) - rank(b)) || a.label.localeCompare(b.label));
 
         return {
-            total: unchanged + toPull.length + skipped.length + extra.length,
+            total: unchanged + toPull.length + skipped.length + extra.length
+                + gone.length + goneEdited.length,
             unchanged,
             cloudCount: toPull.length,
             // A conflict counts on both sides, because it genuinely is both.
             pushCount: skipped.length + conflicts,
             newCount: extra.length,
+            goneCount: gone.length,
+            goneEditedCount: goneEdited.length,
             conflicts,
             files
         };
@@ -619,7 +656,7 @@ class SyncModal {
 
     _renderChangedFileList(files, rowKey) {
         const item = (f, idx) => {
-            const arrow = f.where === 'cloud' ? '↓' : (f.where === 'conflict' ? '⚠' : '↑');
+            const arrow = f.gone ? '–' : f.where === 'cloud' ? '↓' : (f.where === 'conflict' ? '⚠' : '↑');
             const links = [];
             if (f.diffable) {
                 links.push(`<a href="#" class="ess-sync-action" data-action="diff" data-row="${this._escapeHtml(rowKey)}" data-idx="${idx}">diff</a>`);
@@ -637,7 +674,7 @@ class SyncModal {
                 ? `<span class="ess-sync-file-actions">${links.join(' ')}</span>` : '';
             return `<li class="ess-sync-file-item ess-sync-where-${f.where}" title="${this._escapeHtml(f.title)}">`
                 + `${arrow} ${this._escapeHtml(f.label)} `
-                + `<span class="ess-sync-badge ess-sync-badge-${f.where}">${this._escapeHtml(f.badge)}</span>`
+                + (f.badge ? `<span class="ess-sync-badge ess-sync-badge-${f.where}">${this._escapeHtml(f.badge)}</span>` : '')
                 + `${actions}</li>`
                 + `<li class="ess-sync-file-detail" data-row="${this._escapeHtml(rowKey)}" data-idx="${idx}" hidden></li>`;
         };
@@ -647,9 +684,27 @@ class SyncModal {
         // into one files array).
         const main = [];
         const untracked = [];
-        files.forEach((f, idx) => (f.untracked ? untracked : main).push(item(f, idx)));
+        const gone = [];
+        const goneEdited = [];
+        files.forEach((f, idx) => (f.goneEdited ? goneEdited : f.gone ? gone
+            : f.untracked ? untracked : main).push(item(f, idx)));
 
         let html = main.length ? `<ul class="ess-sync-file-list">${main.join('')}</ul>` : '';
+        if (gone.length) {
+            const blocked = this._cleanBlocked(rowKey);
+            html += `<div class="ess-sync-gone">`
+                + `<div class="ess-sync-gone-head"><span><b>Removed from the cloud (${gone.length})</b> · unchanged since you synced</span>`
+                + `<button type="button" class="ess-modal-btn cancel ess-sync-clean-btn" data-key="${this._escapeHtml(rowKey)}"`
+                + `${blocked ? ' disabled' : ''} title="${this._escapeHtml(blocked || 'Move to .trash (kept ~30 days)')}">Clean up ${this._plural(gone.length, 'file')}</button></div>`
+                + `<ul class="ess-sync-file-list">${gone.join('')}</ul>`
+                + (blocked ? `<div class="ess-sync-extra">${this._escapeHtml(blocked)}</div>` : '')
+                + `</div>`;
+        }
+        if (goneEdited.length) {
+            html += `<div class="ess-sync-gone">`
+                + `<div class="ess-sync-gone-head"><span><b>Removed from the cloud, but you changed ${goneEdited.length === 1 ? 'it' : 'them'} (${goneEdited.length})</b> · kept</span></div>`
+                + `<ul class="ess-sync-file-list">${goneEdited.join('')}</ul></div>`;
+        }
         if (untracked.length) {
             html += `<details class="ess-sync-untracked">`
                 + `<summary>${this._plural(untracked.length, 'untracked local file')}`
@@ -674,6 +729,7 @@ class SyncModal {
         if (s.pushCount) parts_.push(`<b>${s.pushCount} to push</b>`);
         if (s.cloudCount) parts_.push(`${s.cloudCount} to pull`);
         if (s.newCount) parts_.push(`${s.newCount} untracked`);
+        if (s.goneCount + s.goneEditedCount) parts_.push(`${s.goneCount + s.goneEditedCount} removed from the cloud`);
         if (parts_.length === 1) parts_.push('in sync');
         const counts = parts_.join(', ');
 
@@ -762,12 +818,13 @@ class SyncModal {
         // Shared libs stay pinned on top. Alphabetical within a group.
         const rowRank = r => {
             if (r.isLibs) return -1;
-            if (!r.inRegistry) return 2;
+            if (!r.inRegistry) return 3;
             const s = r.stats;
             if (s.pushCount > 0) return 0;
             if (s.cloudCount > 0) return 1;
-            if (s.newCount > 0) return 2;
-            return 3;
+            if (s.goneCount > 0) return 2;
+            if (s.newCount > 0) return 3;
+            return 4;
         };
         rows.sort((a, b) => (rowRank(a) - rowRank(b)) || a.label.localeCompare(b.label));
 
@@ -777,9 +834,11 @@ class SyncModal {
             // Untracked-only rows render dimmed like clean ones: strays
             // should not light a row up as if it had real work pending.
             const hasChanges = !!s && (s.pushCount > 0 || s.cloudCount > 0);
-            const badge = row.inRegistry
-                ? ''
-                : ' <span class="ess-sync-new-badge">new</span>';
+            const badge = !row.inRegistry
+                ? ' <span class="ess-sync-new-badge">new</span>'
+                : (s.goneCount
+                    ? ` <span class="ess-sync-gone-badge" title="Removed from the cloud, still on this rig">${s.goneCount} removed</span>`
+                    : '');
             const totalCell = s ? s.total : '—';
             const pushCell = s ? s.pushCount : '—';
             const cloudCell = s ? s.cloudCount : '—';
@@ -833,7 +892,91 @@ class SyncModal {
         }
         const summary = `<div class="ess-sync-summary">${bits.join(' ')}</div>`;
 
-        return summary + table;
+        // Leftovers of files deleted from the cloud. With one system the
+        // button in its row is enough; "Clean up all" is for several.
+        const goneRows = rows.filter(r => r.stats && r.stats.goneCount > 0);
+        const totalGone = goneRows.reduce((n, r) => n + r.stats.goneCount, 0);
+        let goneLine = '';
+        if (totalGone) {
+            goneLine = `<div class="ess-sync-gone-head ess-sync-gone-summary"><span>`
+                + `${this._plural(totalGone, 'file')} ${totalGone === 1 ? 'was' : 'were'} removed from the cloud but ${totalGone === 1 ? 'is' : 'are'} still here`
+                + ` (${goneRows.map(r => this._escapeHtml(r.label)).join(', ')}).</span>`
+                + (this._cleanableKeys(goneRows.map(r => r.key)).length > 1
+                    ? '<button type="button" class="ess-modal-btn cancel ess-sync-clean-btn">Clean up all</button>' : '')
+                + '</div>';
+        }
+
+        const notice = this._notice
+            ? `<div class="${this._notice.error ? 'ess-modal-error' : 'ess-sync-summary'}">${this._escapeHtml(this._notice.text)}</div>`
+            : '';
+        this._notice = null;
+
+        return notice + summary + goneLine + table;
+    }
+
+    // ── Clean up files removed from the cloud ───────────────────────
+
+    // Preview group for a row key ('__libs__' or a system name).
+    _goneFiles(key) {
+        const p = this.pullPreview;
+        return (key === '__libs__' ? p?.libs?.gone : p?.systems?.[key]?.gone) || [];
+    }
+
+    // Why a row can't be cleaned right now, or ''. The backend enforces
+    // this too (and refuses while an experiment runs).
+    _cleanBlocked(key) {
+        return key === this.essControl?.state?.currentSystem
+            ? `${key} is loaded. Load another system to clean these up.` : '';
+    }
+
+    _cleanableKeys(keys = ['__libs__', ...Object.keys(this.pullPreview?.systems || {})]) {
+        return keys.filter(k => this._goneFiles(k).length && !this._cleanBlocked(k));
+    }
+
+    // One scripts::prune per group, naming exactly the files shown; the
+    // backend checks each again and leaves any that changed meanwhile.
+    async _executeClean(keys) {
+        if (this.loading) return;
+        const groups = keys.map(key => ({ key, files: this._goneFiles(key) }))
+            .filter(g => g.files.length);
+        if (!groups.length) return;
+        const shown = g => (g.key === '__libs__' ? 'lib' : g.key);
+        const total = groups.reduce((n, g) => n + g.files.length, 0);
+        const names = groups.flatMap(g => g.files.map(f => `${shown(g)}/${f}`));
+        const list = names.slice(0, 15).join('\n')
+            + (names.length > 15 ? `\n… and ${names.length - 15} more` : '');
+        if (!confirm(`Move ${this._plural(total, 'file')} to the trash?\n\n${list}\n\nThey were removed from the cloud and are unchanged here. They stay recoverable in .trash/ for ~30 days.`)) {
+            return;
+        }
+
+        this.loading = true;
+        this._updateActionButton();
+        this._overlay.querySelectorAll('.ess-sync-clean-btn').forEach(b => { b.disabled = true; });
+        let pruned = 0;
+        const errors = [];
+        for (const g of groups) {
+            const group = shown(g);
+            try {
+                const args = g.files.map(f => `{${this._tclSafe(f)}}`).join(' ');
+                const r = await this._execAwaitResult(
+                    `scripts::prune {${this._tclSafe(group)}} ${args}`,
+                    'scripts/sync_result', x => x.op === 'prune' && x.system === group);
+                pruned += r.pruned || 0;
+                errors.push(...(r.errors || []));
+            } catch (err) {
+                errors.push(`${group}: ${err.message}`);
+            }
+        }
+        this.loading = false;
+        const text = [
+            pruned || !errors.length ? `Moved ${this._plural(pruned, 'file')} to .trash/ (kept ~30 days).` : '',
+            errors.length ? `Not moved: ${errors.join('; ')}` : ''
+        ].filter(Boolean).join(' ');
+        this.log(text, errors.length ? 'warn' : 'info');
+        if (!this._overlay) return;   // dialog closed meanwhile
+        this._notice = { text, error: errors.length > 0 };
+        this.pushPreviews = {};
+        await this._loadPullPreview();
     }
 
     // ── Row expand/collapse ─────────────────────────────────────────
@@ -1146,7 +1289,7 @@ class SyncModal {
         if (held.length && includeLibs) {
             parts.push(`<div class="ess-sync-warning">Held back — ${this._plural(held.length, 'shared lib')} won't be pushed:<ul class="ess-sync-held-list">`
                 + held.map(h => `<li><code>lib/${this._escapeHtml(h.filename)}</code>: ${this._escapeHtml(this._heldReason(h.reason))}</li>`).join('')
-                + '</ul>Sort it out from the Shared libs row (pull, or push on its own).</div>');
+                + '</ul>Sort it out from the Shared libs row.</div>');
         }
 
         if (nonCanonical.length) {

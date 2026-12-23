@@ -48,6 +48,25 @@ Lib helpers remain in the ess interp (scripts::push -include_libs uses them):
 | `ess::commit_lib <filename> ?comment?` | Push a lib `.tm` to the registry. |
 | `ess::seed_libs` | Push all local libs to registry (skips unchanged). |
 
+## Files deleted from the registry
+
+Sync never deletes a local file, so a script or lib deleted from the
+registry stays on every rig that synced it. The Sync dialog lists these
+under **Removed from the cloud**, and **Clean up** moves a system's
+unedited copies to `<project>/.trash` (kept about 30 days). Copies edited
+on the rig are listed separately and only move with their own `stash`
+link. Nothing moves while an experiment runs, or from the loaded system.
+None of these files is pushed back by the dialog.
+
+```tcl
+send scripts {scripts::prune planko chain/chain.tcl chain/chain_stim.tcl}
+send scripts {scripts::prune lib chain-1.0.tm}
+```
+
+From a shell: `dservctl scripts prune` and `dservctl libs prune`. A copy
+with no sync record looks like unpushed work, so it stays under
+"untracked".
+
 ## Script names
 
 The registry stores a script by its protocol and a type, and rebuilds the

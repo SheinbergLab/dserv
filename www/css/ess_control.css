@@ -5560,6 +5560,44 @@ select.ess-param-select {
     margin-bottom: 4px;
 }
 
+/* Files deleted from the cloud that are still on this rig */
+.ess-sync-gone {
+    margin: 10px 0 4px;
+}
+
+.ess-sync-gone-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--ess-text-secondary);
+}
+
+.ess-sync-gone-summary {
+    font-size: 13px;
+    margin-bottom: 10px;
+}
+
+.ess-sync-gone .ess-sync-file-item {
+    color: var(--ess-text-secondary);
+}
+
+.ess-sync-clean-btn {
+    padding: 4px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.ess-sync-gone-badge {
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: var(--ess-bg-secondary);
+    color: var(--ess-warning, #e6a817);
+    margin-left: 6px;
+}
+
 /* Displaced-file rescue rows (shown only when a pull displaced local work) */
 .ess-sync-displaced-row {
     display: flex;
