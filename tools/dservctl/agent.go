@@ -13,6 +13,7 @@ import (
 type AgentClient struct {
 	BaseURL    string
 	Token      string
+	User       string // named in registry deletes, which retire the name
 	HTTPClient *http.Client
 }
 
@@ -32,6 +33,7 @@ func NewRegistryClient(cfg *Config) *AgentClient {
 	return &AgentClient{
 		BaseURL: cfg.RegistryBaseURL(),
 		Token:   cfg.Token,
+		User:    cfg.User,
 		HTTPClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},

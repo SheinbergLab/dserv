@@ -154,6 +154,12 @@ func (r *ESSRegistry) ScaffoldProtocol(req ScaffoldProtocolRequest) (*ScaffoldRe
 			filename = renameFilename(filename, req.FromProtocol, req.Protocol)
 		}
 
+		if targetSys.Version == "main" {
+			if err := r.checkRetired(req.Workgroup, scriptPath(req.System, req.Protocol, filename)); err != nil {
+				return nil, err
+			}
+		}
+
 		checksum := computeChecksum(content)
 
 		_, err = tx.Exec(`INSERT INTO ess_scripts 
@@ -338,6 +344,10 @@ func (r *ESSRegistry) ScaffoldSystem(req ScaffoldSystemRequest) (*ScaffoldRespon
 				filename = renameFilename(filename, oldProto, req.Protocol)
 				protocol = req.Protocol
 			}
+		}
+
+		if err := r.checkRetired(req.Workgroup, scriptPath(req.System, protocol, filename)); err != nil {
+			return nil, err
 		}
 
 		checksum := computeChecksum(content)

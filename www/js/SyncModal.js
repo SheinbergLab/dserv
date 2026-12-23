@@ -1391,7 +1391,9 @@ class SyncModal {
             const pulled = result.pulled ?? 0;
             const unchanged = result.unchanged ?? 0;
             const errors = result.errors || [];
-            this.log(`Sync complete: ${pulled} pulled, ${unchanged} unchanged`, errors.length ? 'warn' : 'info');
+            const cleaned = result.cleaned
+                ? `, ${this._plural(result.cleaned, 'removed file')} moved to .trash` : '';
+            this.log(`Sync complete: ${pulled} pulled, ${unchanged} unchanged${cleaned}`, errors.length ? 'warn' : 'info');
             if (errors.length) this.log(`Sync errors: ${errors.join('; ')}`, 'error');
             this.pushPreviews = {};
             await this._loadPullPreview();

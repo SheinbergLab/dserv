@@ -78,6 +78,9 @@ func (r *ESSRegistry) handleScaffoldProtocol(w http.ResponseWriter, req *http.Re
 
 	result, err := r.ScaffoldProtocol(scaffoldReq)
 	if err != nil {
+		if writeRetired(w, err) {
+			return
+		}
 		// Distinguish client errors from server errors
 		errStr := err.Error()
 		if strings.Contains(errStr, "already exists") ||
@@ -170,6 +173,9 @@ func (r *ESSRegistry) handleScaffoldSystem(w http.ResponseWriter, req *http.Requ
 
 	result, err := r.ScaffoldSystem(scaffoldReq)
 	if err != nil {
+		if writeRetired(w, err) {
+			return
+		}
 		errStr := err.Error()
 		if strings.Contains(errStr, "already exists") ||
 			strings.Contains(errStr, "not found") {
@@ -297,12 +303,37 @@ type DeleteProtocolRequest struct {
 	Workgroup string `json:"workgroup"`
 	System    string `json:"system"`
 	Protocol  string `json:"protocol"`
+	By        string `json:"by"`
+	Comment   string `json:"comment"`
 }
 
 // DeleteSystemRequest removes a system and all its scripts
 type DeleteSystemRequest struct {
 	Workgroup string `json:"workgroup"`
 	System    string `json:"system"`
+	By        string `json:"by"`
+	Comment   string `json:"comment"`
+}
+
+// deleteRetiring retires a main system's scripts (one protocol's, or all)
+// and runs the statement that deletes them, together or not at all.
+func (r *ESSRegistry) deleteRetiring(sys *ESSSystem, protocol *string, by, reason, stmt string, args ...interface{}) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tx, err := r.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := retireScripts(tx, sys, protocol, 0, by, reason); err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(stmt, args...)
+	if err != nil {
+		return 0, err
+	}
+	rows, _ := res.RowsAffected()
+	return rows, tx.Commit()
 }
 
 // DELETE /api/v1/ess/scaffold/protocol
@@ -324,7 +355,7 @@ func (r *ESSRegistry) handleDeleteProtocol(w http.ResponseWriter, req *http.Requ
 		return
 	}
 
-	result, err := r.db.Exec(
+	rows, err := r.deleteRetiring(sys, &delReq.Protocol, delReq.By, delReq.Comment,
 		`DELETE FROM ess_scripts WHERE system_id = ? AND protocol = ?`,
 		sys.ID, delReq.Protocol)
 	if err != nil {
@@ -332,7 +363,6 @@ func (r *ESSRegistry) handleDeleteProtocol(w http.ResponseWriter, req *http.Requ
 		return
 	}
 
-	rows, _ := result.RowsAffected()
 	if rows == 0 {
 		writeJSON(w, 404, map[string]string{"error": fmt.Sprintf("protocol %s not found", delReq.Protocol)})
 		return
@@ -368,7 +398,8 @@ func (r *ESSRegistry) handleDeleteSystem(w http.ResponseWriter, req *http.Reques
 	var scriptCount int
 	r.db.QueryRow("SELECT COUNT(*) FROM ess_scripts WHERE system_id = ?", sys.ID).Scan(&scriptCount)
 
-	_, err = r.db.Exec("DELETE FROM ess_systems WHERE id = ?", sys.ID)
+	_, err = r.deleteRetiring(sys, nil, delReq.By, delReq.Comment,
+		"DELETE FROM ess_systems WHERE id = ?", sys.ID)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return

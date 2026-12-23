@@ -40,6 +40,9 @@ type SystemManifest struct {
 	// This server names system-level scripts of any type (see
 	// scriptFilename). A client must not send one to a server without it.
 	SystemScripts bool `json:"systemScripts"`
+	// Retired names of this system (ess_retired.go); in the workgroup
+	// manifest they are listed once, at the top, with the libs'.
+	Retired []ESSRetired `json:"retired,omitempty"`
 }
 
 // GetManifest returns checksums for all scripts in a system version
@@ -163,6 +166,12 @@ func (r *ESSRegistry) handleManifest(w http.ResponseWriter, req *http.Request) {
 			writeJSON(w, 404, map[string]string{"error": "System not found"})
 			return
 		}
+		if version == "main" {
+			if manifest.Retired, err = r.ListRetired(workgroup, system); err != nil {
+				writeJSON(w, 500, map[string]string{"error": err.Error()})
+				return
+			}
+		}
 		writeJSON(w, 200, manifest)
 		return
 	}
@@ -181,8 +190,15 @@ func (r *ESSRegistry) handleManifest(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	retired, err := r.ListRetired(workgroup, "")
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+
 	writeJSON(w, 200, map[string]interface{}{
 		"workgroup": workgroup,
+		"retired":   retired,
 		"version":   version,
 		"systems":   manifests,
 		"libs":      libs,
@@ -212,6 +228,7 @@ type SyncResponse struct {
 	Stale     []*ESSScript `json:"stale"`              // Scripts that need updating (includes content)
 	Extra     []string     `json:"extra,omitempty"`     // Keys client has that server doesn't
 	Unchanged int          `json:"unchanged"`           // Count of matching scripts
+	Retired   []ESSRetired `json:"retired,omitempty"`   // Names to clean up (main only)
 }
 
 func (r *ESSRegistry) handleSync(w http.ResponseWriter, req *http.Request) {
@@ -285,6 +302,13 @@ func (r *ESSRegistry) handleSync(w http.ResponseWriter, req *http.Request) {
 	for key := range syncReq.Checksums {
 		if !serverKeys[key] {
 			resp.Extra = append(resp.Extra, key)
+		}
+	}
+
+	if version == "main" {
+		if resp.Retired, err = r.ListRetired(workgroup, systemName); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
 		}
 	}
 

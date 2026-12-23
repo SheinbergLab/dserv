@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -178,11 +179,12 @@ func runLibsPush(cfg *Config, args []string) int {
 	client := NewRegistryClient(cfg)
 
 	// Get registry checksums
-	libs, err := client.ListLibs(cfg.Workgroup)
+	result, err := client.Get(registryBase + "/libs?workgroup=" + url.QueryEscape(cfg.Workgroup))
 	if err != nil {
 		PrintError("fetching libs: %v", err)
 		return 1
 	}
+	libs, retired := extractList(result, "libs"), parseRetired(result)
 
 	serverChecksums := make(map[string]string) // filename -> checksum
 	for _, lib := range libs {
@@ -237,6 +239,10 @@ func runLibsPush(cfg *Config, args []string) int {
 		regFilename := fmt.Sprintf("%s-%s.tm", name, version)
 		if serverHash, ok := serverChecksums[regFilename]; ok && localHash == serverHash {
 			unchanged++
+			continue
+		} else if !ok && retiredVerdict(retired, "lib/"+regFilename, localHash) != "" {
+			fmt.Printf("Not pushed, deleted from the registry: %s\n"+
+				"  to push it again on purpose, first: dservctl retired restore lib/%s\n", filename, regFilename)
 			continue
 		}
 

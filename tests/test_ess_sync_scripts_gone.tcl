@@ -68,13 +68,13 @@ namespace eval ess {
     variable current
     set current(project) ess
 }
-namespace eval scripts {}
+namespace eval scripts { variable retired {} }
 
 pull $sync_src ess {sync_system _scripts_registry_gone _scripts_untracked _script_filename
     _base_entry_get _base_entry_set _base_entry_unset _base_decide
     _base_mark_deleted_upstream _base_restore_upstream _base_deleted_upstream
     _base_manifest_to_json _base_entries_json _json_str}
-pull $scripts_src scripts {_push_scan _manifest_find_system _manifest_scripts_of
+pull $scripts_src scripts {_retired_match _retired_verdict _push_scan _manifest_find_system _manifest_scripts_of
     _relkey _scan_local _derive_proto_type _registry_takes _dirty_scan_system _lib_closure
     _lib_files_by_name _resolve_lib _scan_requires}
 

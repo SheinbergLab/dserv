@@ -273,19 +273,19 @@ func (s *ESSResources) RevokeToken(id int64) error {
 	return nil
 }
 
-// checkToken reports whether the request carries a live token for workgroup.
-func (s *ESSResources) checkToken(req *http.Request, workgroup string) bool {
+// checkWorkgroupToken reports whether the request carries a live token for workgroup.
+func (r *ESSRegistry) checkWorkgroupToken(req *http.Request, workgroup string) bool {
 	tok := strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 	if tok == "" || tok == req.Header.Get("Authorization") {
 		return false
 	}
 	var id int64
-	err := s.reg.db.QueryRow(`SELECT id FROM ess_workgroup_tokens
+	err := r.db.QueryRow(`SELECT id FROM ess_workgroup_tokens
 		WHERE token_hash = ? AND workgroup = ? AND revoked_at = 0`, hashToken(tok), workgroup).Scan(&id)
 	if err != nil {
 		return false
 	}
-	s.reg.db.Exec(`UPDATE ess_workgroup_tokens SET last_used = ? WHERE id = ?`, time.Now().Unix(), id)
+	r.db.Exec(`UPDATE ess_workgroup_tokens SET last_used = ? WHERE id = ?`, time.Now().Unix(), id)
 	return true
 }
 
@@ -629,7 +629,7 @@ func (s *ESSResources) handleResource(w http.ResponseWriter, req *http.Request) 
 		writeJSON(w, 200, out)
 
 	case http.MethodPut:
-		if !s.checkToken(req, wg) {
+		if !s.reg.checkWorkgroupToken(req, wg) {
 			writeJSON(w, 401, map[string]string{"error": "publishing a resource needs a token for workgroup " + wg +
 				" (Authorization: Bearer ...); the server's admin mints one with `dserv-agent resource-token create " + wg + "`"})
 			return
@@ -684,7 +684,7 @@ func (s *ESSResources) handleResource(w http.ResponseWriter, req *http.Request) 
 		writeJSON(w, 200, map[string]interface{}{"success": true, "resource": r})
 
 	case http.MethodDelete:
-		if !s.checkToken(req, wg) {
+		if !s.reg.checkWorkgroupToken(req, wg) {
 			writeJSON(w, 401, map[string]string{"error": "deleting a resource needs a token for workgroup " + wg})
 			return
 		}

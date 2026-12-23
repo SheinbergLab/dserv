@@ -49,6 +49,7 @@ func init() {
 		{"configs", "Manage project configs/queues (list/status/push/pull)", runConfigs},
 		{"libs", "Manage shared libraries (list/sync/push/status/delete/prune)", runLibs},
 		{"resources", "Manage data resources: trial banks etc. (list/push/pull/rm/history)", runResources},
+		{"retired", "Names the registry no longer takes (list/add/restore)", runRetired},
 		{"users", "Manage workgroup users (list/get/add/remove)", runUsers},
 		{"subjects", "Manage workgroup subjects (list/get/add/remove)", runSubjects},
 		{"viewer", "Manage viewer plugins (list/get/push/delete)", runViewer},
@@ -129,6 +130,8 @@ func printUsage() {
 	fmt.Fprintf(os.Stderr, "  dservctl libs prune -n --dir ./lib            Preview removing local copies of deleted libs\n")
 	fmt.Fprintf(os.Stderr, "  dservctl scripts prune planko -n --dir ./planko  Preview removing local copies of deleted scripts\n")
 	fmt.Fprintf(os.Stderr, "  dservctl scripts prune planko -n --dir ./planko --known planko-worldbanks-2026-12-20  ...incl. record-less known copies\n")
+	fmt.Fprintf(os.Stderr, "  dservctl retired list                         List names the registry no longer takes\n")
+	fmt.Fprintf(os.Stderr, "  dservctl retired restore sys/proto            Let deleted scripts be pushed again\n")
 	fmt.Fprintf(os.Stderr, "  dservctl users list                           List users in current workgroup\n")
 	fmt.Fprintf(os.Stderr, "  dservctl users add alice --name \"Alice X\" --role admin   Add a user\n")
 	fmt.Fprintf(os.Stderr, "  dservctl sandbox create sys mybranch          Create sandbox\n")

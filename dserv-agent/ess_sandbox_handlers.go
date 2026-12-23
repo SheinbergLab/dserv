@@ -217,6 +217,15 @@ func (reg *ESSRegistry) handlePromoteSandbox(w http.ResponseWriter, r *http.Requ
 		WHERE workgroup = ? AND name = ? AND version = ?`,
 		workgroup, system, req.ToVersion).Scan(&targetSystemID)
 
+	if req.ToVersion == "main" {
+		if rerr := reg.checkRetiredPromotion(workgroup, system, sourceSystemID); rerr != nil {
+			if !writeRetired(w, rerr) {
+				http.Error(w, "Database error", http.StatusInternalServerError)
+			}
+			return
+		}
+	}
+
 	now := time.Now()
 
 	if err == sql.ErrNoRows {
@@ -348,6 +357,15 @@ func (reg *ESSRegistry) handleSyncSandbox(w http.ResponseWriter, r *http.Request
 	if err == sql.ErrNoRows {
 		http.Error(w, fmt.Sprintf("Target version '%s' not found", req.ToVersion), http.StatusNotFound)
 		return
+	}
+
+	if req.ToVersion == "main" {
+		if rerr := reg.checkRetiredPromotion(workgroup, system, sourceSystemID); rerr != nil {
+			if !writeRetired(w, rerr) {
+				http.Error(w, "Database error", http.StatusInternalServerError)
+			}
+			return
+		}
 	}
 
 	now := time.Now()

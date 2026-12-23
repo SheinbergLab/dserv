@@ -55,6 +55,9 @@ func TestWriteCommandsRefuseUnknownArgs(t *testing.T) {
 		{"resources", runResources, []string{"rm", "sys/p/x.dgz", "-m", "x"}, "-m", false},
 		{"resources", runResources, []string{"rm", "-m", "x", "sys/p/x.dgz"}, "-m", false},
 		{"resources", runResources, []string{"push", file, "sys/p", "-m", "x", "--name", "y"}, "--name", false},
+		{"retired", runRetired, []string{"list", "sys"}, "", false},
+		{"retired", runRetired, []string{"add", "sys/p/*_x.tcl", "-m", "x", "--yes"}, "-m", false},
+		{"retired", runRetired, []string{"restore", "sys/p/p_x.tcl"}, "", false},
 		{"viewer", runViewer, []string{"push", "sys", "p", "-f", file}, "--file", false},
 		{"viewer", runViewer, []string{"delete", "sys", "p"}, "", false},
 		{"viewer", runViewer, []string{"sync", "sys", "--dir", root, "-n"}, "--dir", false},
@@ -89,7 +92,7 @@ func TestWriteCommandsRefuseUnknownArgs(t *testing.T) {
 			check(with(c.good, "-h"), 0)
 			check(with(c.good, "--no-such-option"), 2)
 			check(with(c.good, "--json"), 2)
-			if label != "templates seed" { // takes any number of systems
+			if label != "templates seed" && label != "retired restore" { // takes any number of systems
 				check(with(c.good, "one", "too-many"), 2)
 			}
 			if c.name != "push" && c.name != "clone" {

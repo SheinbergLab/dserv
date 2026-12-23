@@ -74,12 +74,13 @@ namespace eval ess {
 }
 namespace eval scripts {
     variable state idle
+    variable retired {}
 }
 
 pull $sync_src ess {sync_lib sync_libs _lib_fetch_write _lib_registry_gone
     commit_lib _base_lib_advance _base_entry_get _base_entry_set
     _base_entry_unset _base_decide _base_deleted_upstream}
-pull $scripts_src scripts {_valid_lib_name _lib_push_check lib_push lib_pull
+pull $scripts_src scripts {_retired_match _retired_verdict _valid_lib_name _lib_push_check lib_push lib_pull
     _manifest_libs _push_scan _push_engine _manifest_find_system
     _manifest_scripts_of _relkey _scan_local _lib_closure _lib_files_by_name
     _resolve_lib _scan_requires _lib_local_status _derive_proto_type _registry_takes}

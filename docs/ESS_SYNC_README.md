@@ -50,22 +50,49 @@ Lib helpers remain in the ess interp (scripts::push -include_libs uses them):
 
 ## Files deleted from the registry
 
-Sync never deletes a local file, so a script or lib deleted from the
-registry stays on every rig that synced it. The Sync dialog lists these
-under **Removed from the cloud**, and **Clean up** moves a system's
-unedited copies to `<project>/.trash` (kept about 30 days). Copies edited
-on the rig are listed separately and only move with their own `stash`
-link. Nothing moves while an experiment runs, or from the loaded system.
-None of these files is pushed back by the dialog.
+A name deleted from the registry stays deleted. Deleting a script, lib,
+protocol or system on dserv.net puts its path on the workgroup's **retired
+list**, with the checksums of the versions the registry had. From then on:
 
-```tcl
-send scripts {scripts::prune planko chain/chain.tcl chain/chain_stim.tcl}
-send scripts {scripts::prune lib chain-1.0.tm}
+- the registry refuses a push of that name (HTTP 410), from any client
+  version;
+- each rig moves its own copies to `<project>/.trash` when it next syncs, at
+  boot or with **Pull All** (kept about 30 days). Copies are recognized by
+  content, so one with no sync record goes too.
+
+A **pattern** can be retired as well, for names that should never have been
+scripts. Everything it matches is moved, edited or not.
+
+```bash
+dservctl retired list
+dservctl retired add 'planko/ricochet/*_worldbank.tcl' -m "use resources"
+dservctl retired restore planko/chain                  # a path, or a directory
 ```
 
-From a shell: `dservctl scripts prune` and `dservctl libs prune`. A copy
-with no sync record looks like unpushed work, so it stays under
-"untracked".
+`add`, and `restore` of a pattern, need the workgroup's resource token. `*`
+and `?` stay within one directory, the system must be spelled out, and a
+pattern that matches something the registry has is refused.
+
+What stays where it is:
+
+- a file the registry has, always;
+- a deleted file whose content the registry never had (edited here). The
+  Sync dialog lists it under **Removed from the cloud, but you changed it**,
+  with a `stash` link;
+- anything in use: everything while an experiment runs, and the loaded
+  protocol, its system's own files and the libs it requires. The rig tries
+  those again within five minutes of another protocol being loaded;
+- files deleted before the registry kept a list. The dialog's **Clean up**
+  button moves a system's unedited ones. They can also be added to the list
+  by name.
+
+From a shell: `dservctl scripts prune` and `dservctl libs prune`.
+`dservctl sync` only reports. `scripts prune` uses the list, and
+`push --add --restore-deleted` restores a deleted name before pushing it.
+
+The registry needs a dserv-agent, and a rig a dserv, from after 2026-12-23.
+With an older dserv a rig cannot push a retired name back, but keeps its
+copies.
 
 ## Script names
 

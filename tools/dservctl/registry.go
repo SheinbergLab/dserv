@@ -83,7 +83,7 @@ func (c *AgentClient) DeleteScript(workgroup, system, protocol, scriptType strin
 		url.PathEscape(system),
 		url.PathEscape(protocol),
 		url.PathEscape(scriptType))
-	return c.Do("DELETE", path, nil)
+	return c.Do("DELETE", path+"?by="+url.QueryEscape(c.User), nil)
 }
 
 // GetHistory returns version history for a script.
@@ -200,6 +200,7 @@ func (c *AgentClient) DeleteProtocol(workgroup, system, protocol string) (map[st
 		"workgroup": workgroup,
 		"system":    system,
 		"protocol":  protocol,
+		"by":        c.User,
 	})
 }
 
@@ -250,6 +251,7 @@ func (c *AgentClient) DeleteSystem(workgroup, system string) (map[string]interfa
 	return c.Do("DELETE", registryBase+"/scaffold/system", map[string]string{
 		"workgroup": workgroup,
 		"system":    system,
+		"by":        c.User,
 	})
 }
 
@@ -303,7 +305,7 @@ func (c *AgentClient) DeleteLib(workgroup, name, version string) (map[string]int
 		url.PathEscape(workgroup),
 		url.PathEscape(name),
 		url.PathEscape(version))
-	return c.Do("DELETE", path, nil)
+	return c.Do("DELETE", path+"?by="+url.QueryEscape(c.User), nil)
 }
 
 // ListUsers returns the user roster for a workgroup.

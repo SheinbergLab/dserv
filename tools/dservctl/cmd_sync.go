@@ -435,9 +435,11 @@ func syncSystemInner(cfg *Config, client *AgentClient, system, dir, version stri
 		prunable := 0
 		dbase := readBaseManifest(dir, cfg.Workgroup)
 		if cands, _, err := planScriptsGone(dir, dbase, registryKeys); err == nil {
+			cands, untracked := applyRetired(system, dir, parseRetired(manifest), registryKeys,
+				cands, untrackedNotInRegistry(dir, dbase, registryKeys))
 			prunable = reportScriptsGone(system, dir, cands)
+			reportUntracked(system, dir, untracked)
 		}
-		reportUntracked(system, dir, untrackedNotInRegistry(dir, dbase, registryKeys))
 		return syncResult{pulled: len(stale), unchanged: unchanged, prunable: prunable}
 	}
 
@@ -541,6 +543,7 @@ func syncSystemInner(cfg *Config, client *AgentClient, system, dir, version stri
 	// whose file is gone too are dropped. Same rule as ess_sync's
 	// sync_system Step 6 and, for libs, planLibsPrune.
 	prunable := 0
+	untracked := untrackedNotInRegistry(dir, base, registryKeys)
 	if cands, vanished, err := planScriptsGone(dir, base, registryKeys); err != nil {
 		PrintError("checking for scripts deleted from the registry: %v", err)
 		errors++
@@ -548,11 +551,12 @@ func syncSystemInner(cfg *Config, client *AgentClient, system, dir, version stri
 		if recordScriptsGone(base, cands, vanished) {
 			baseDirty = true
 		}
+		cands, untracked = applyRetired(system, dir, parseRetired(manifest), registryKeys, cands, untracked)
 		prunable = reportScriptsGone(system, dir, cands)
 	}
 	// Files with no record at all (orphaned by a sync from before
 	// deletedUpstream existed, or local work): reported, never touched.
-	reportUntracked(system, dir, untrackedNotInRegistry(dir, base, registryKeys))
+	reportUntracked(system, dir, untracked)
 
 	if baseDirty {
 		if err := writeBaseManifest(dir, base); err != nil {

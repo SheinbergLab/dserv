@@ -165,7 +165,7 @@ func (r *ESSRegistry) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_ess_projects_workgroup ON ess_projects(workgroup);
 	CREATE INDEX IF NOT EXISTS idx_ess_history_script ON ess_script_history(script_id);
 	CREATE INDEX IF NOT EXISTS idx_ess_history_saved ON ess_script_history(script_id, saved_at DESC);
-	`
+	` + retiredSchema
 	_, err := r.db.Exec(schema)
 	return err
 }
@@ -376,6 +376,19 @@ func (r *ESSRegistry) SaveScript(script *ESSScript, expectedChecksum, comment st
 	if err != nil {
 		return err
 	}
+	if existing == nil {
+		// New to this version: refused in main if its name is retired.
+		var wg, system, version string
+		if err := r.db.QueryRow(`SELECT workgroup, name, version FROM ess_systems WHERE id = ?`,
+			script.SystemID).Scan(&wg, &system, &version); err != nil {
+			return err
+		}
+		if version == "main" {
+			if err := r.checkRetired(wg, scriptPath(system, script.Protocol, script.Filename)); err != nil {
+				return err
+			}
+		}
+	}
 
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -454,8 +467,9 @@ func (r *ESSRegistry) GetScriptHistory(scriptID int64, limit int) ([]*ESSScriptH
 }
 
 // DeleteScript removes a single script from the registry by system, protocol, and type.
-// Returns the deleted script for confirmation. Script history is also cleaned up.
-func (r *ESSRegistry) DeleteScript(workgroup, systemName, protocol, scriptType string) (*ESSScript, error) {
+// Returns the deleted script for confirmation. Script history is also cleaned up,
+// and the name is retired (ess_retired.go).
+func (r *ESSRegistry) DeleteScript(workgroup, systemName, protocol, scriptType, by, reason string) (*ESSScript, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -477,20 +491,33 @@ func (r *ESSRegistry) DeleteScript(workgroup, systemName, protocol, scriptType s
 		return nil, fmt.Errorf("script not found: %s/%s in %s", protocol, scriptType, systemName)
 	}
 
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	if err := retireScripts(tx, sys, nil, script.ID, by, reason); err != nil {
+		return nil, fmt.Errorf("failed to retire script: %w", err)
+	}
+
 	// Delete history entries for this script
-	_, _ = r.db.Exec("DELETE FROM ess_script_history WHERE script_id = ?", script.ID)
+	if _, err := tx.Exec("DELETE FROM ess_script_history WHERE script_id = ?", script.ID); err != nil {
+		return nil, fmt.Errorf("failed to delete script history: %w", err)
+	}
 
 	// Delete the script
-	_, err = r.db.Exec("DELETE FROM ess_scripts WHERE id = ?", script.ID)
-	if err != nil {
+	if _, err := tx.Exec("DELETE FROM ess_scripts WHERE id = ?", script.ID); err != nil {
 		return nil, fmt.Errorf("failed to delete script: %w", err)
 	}
 
 	// Touch the system's updated_at
 	now := time.Now().Unix()
-	_, _ = r.db.Exec("UPDATE ess_systems SET updated_at = ? WHERE id = ?", now, sys.ID)
+	if _, err := tx.Exec("UPDATE ess_systems SET updated_at = ? WHERE id = ?", now, sys.ID); err != nil {
+		return nil, err
+	}
 
-	return script, nil
+	return script, tx.Commit()
 }
 
 // ============ Library Operations ============
@@ -563,6 +590,9 @@ func (r *ESSRegistry) SaveLib(lib *ESSLib) (int64, error) {
 			lib.Content, lib.Checksum, now.Unix(), existing.ID)
 		return existing.ID, err
 	}
+	if err := r.checkRetired(lib.Workgroup, "lib/"+lib.Filename); err != nil {
+		return 0, err
+	}
 
 	lib.CreatedAt = now
 	result, err := r.db.Exec(`INSERT INTO ess_libs (workgroup, name, version, filename, content, checksum, forked_from, created_at, updated_at)
@@ -574,17 +604,31 @@ func (r *ESSRegistry) SaveLib(lib *ESSLib) (int64, error) {
 	return result.LastInsertId()
 }
 
-func (r *ESSRegistry) DeleteLib(workgroup, name, version string) error {
-	result, err := r.db.Exec("DELETE FROM ess_libs WHERE workgroup = ? AND name = ? AND version = ?",
+// DeleteLib removes a lib and retires its name (ess_retired.go).
+func (r *ESSRegistry) DeleteLib(workgroup, name, version, by, reason string) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var filename, checksum string
+	err = tx.QueryRow("SELECT filename, checksum FROM ess_libs WHERE workgroup = ? AND name = ? AND version = ?",
+		workgroup, name, version).Scan(&filename, &checksum)
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("lib not found: %s-%s", name, version)
+	}
+	if err != nil {
+		return err
+	}
+	if err := retirePath(tx, workgroup, "lib/"+filename, by, reason, []string{checksum}); err != nil {
+		return err
+	}
+	_, err = tx.Exec("DELETE FROM ess_libs WHERE workgroup = ? AND name = ? AND version = ?",
 		workgroup, name, version)
 	if err != nil {
 		return err
 	}
-	rows, _ := result.RowsAffected()
-	if rows == 0 {
-		return fmt.Errorf("lib not found: %s-%s", name, version)
-	}
-	return nil
+	return tx.Commit()
 }
 
 // ============ Project Operations ============

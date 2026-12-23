@@ -154,8 +154,10 @@ func deletedUpstreamKeys(m *BaseManifest, serverScripts map[string]scriptInfo, s
 // MOVED to <parent of DIR>/.scripts_pruned/<timestamp>/<system>/, not
 // deleted. Edited copies are left alone.
 //
-// A file with no sync record (orphaned by a sync from before
-// deletedUpstream existed) is only reported, unless --known names it:
+// The registry's retired list (cmd_retired.go) adds copies of versions it
+// had, recorded or not, and everything a retired pattern matches.
+//
+// Any other file with no sync record is only reported, unless --known names it:
 // LIST is a file of "sha256  relpath" lines, or the name of a list built
 // into dservctl (known/*.sha256). A record-less file is then moved when
 // its content matches a listed copy, and reported and kept when it
@@ -260,10 +262,11 @@ func runScriptsPrune(cfg *Config, args []string) int {
 		PrintError("%v", err)
 		return 1
 	}
+	// Record-less files: pruned only when the registry's retired list or a
+	// known list vouches for them, otherwise reported.
+	cands, untracked := applyRetired(system, dir, parseRetired(manifest), registry,
+		cands, untrackedNotInRegistry(dir, m, registry))
 	prune, keep := splitGone(cands)
-
-	// Record-less files: pruned only by known content, otherwise reported.
-	untracked := untrackedNotInRegistry(dir, m, registry)
 	knownCands, err := planKnown(dir, untracked, known)
 	if err != nil {
 		PrintError("%v", err)
@@ -290,7 +293,7 @@ func runScriptsPrune(cfg *Config, args []string) int {
 		}
 	}
 	if len(knownKeep) > 0 {
-		fmt.Printf("Kept, no sync record and matches no copy in the known list (%d):\n", len(knownKeep))
+		fmt.Printf("Kept, no sync record and matches no copy in the --known list (%d):\n", len(knownKeep))
 		for _, f := range knownKeep {
 			fmt.Printf("  ! %s\n", f)
 		}

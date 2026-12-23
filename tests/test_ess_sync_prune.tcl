@@ -10,6 +10,8 @@
 #    stash                            takes an edited one, one at a time
 #    _lib_push_check, _push_scan,     never send one back
 #    push_file
+#    pull_all, pull                   move what the registry's retired list
+#                                     names, without being asked
 #
 #  What must hold: only a file with a sync record, unchanged since, whose
 #  registry copy is gone is ever moved by prune; nothing is judged against
@@ -56,13 +58,16 @@ namespace eval ess {
     set current(project) ess
 }
 namespace eval ess::paths {}
-namespace eval scripts { variable state idle }
+namespace eval scripts { variable state idle; variable retired {}; variable sweep_later {} }
 
 pull $sync_src ess {_lib_registry_gone _scripts_registry_gone
     _base_manifest_path _base_lib_manifest_path _refuse_foreign_tree
     _base_entry_get _base_entry_unset _base_decide _base_deleted_upstream
     _script_filename}
-pull $scripts_src scripts {_gone_scripts _gone_libs _system_preview
+pull $scripts_src scripts {_retired_note _retired_match _retired_verdict
+    _retired_fold _retired_sweep _sweep_after_pull _sweep_in_use
+    _sweep_retry pull_all pull lib_push _valid_lib_name
+    _dirty_scan_system _clean_up _gone_scripts _gone_libs _system_preview
     _libs_preview _gone_now _in_use _trash_move prune stash
     _lib_push_check _push_scan push_file
     _manifest_libs _manifest_find_system _manifest_scripts_of _relkey
@@ -83,6 +88,7 @@ proc ::ess::paths::mkdir_matching_owner { d } { file mkdir $d }
 proc ::scripts::_require_registry {} {}
 proc ::scripts::_manifest_fetch { {version main} {force 0} } {
     lappend ::FETCHES $force
+    ::scripts::_retired_note $::REG
     return $::REG
 }
 proc ::scripts::_put_script { args } { lappend ::PUTS $args; return cs }
@@ -93,8 +99,20 @@ proc ::scripts::_publish_result { dpname d } {
     lappend ::PUBLISHED [list $dpname $d]
     return $d
 }
-proc dservExists { name } { expr {$name eq "ess/system" && $::LOADED ne ""} }
-proc dservGet { name } { return $::LOADED }
+# LOADED is the loaded system, or system/protocol.
+proc dservExists { name } {
+    expr {$name in {ess/system ess/protocol} && $::LOADED ne ""}
+}
+proc dservGet { name } {
+    lindex [split $::LOADED /] [expr {$name eq "ess/protocol"}]
+}
+proc dservSet { args } {}
+proc https_delete { url args } { lappend ::DELETES $url; return "{}" }
+proc ::ess::commit_lib { args } { lappend ::PUTS $args }
+proc ::ess::sync_base {} { dict create pulled 0 unchanged 5 errors {} }
+proc ::ess::sync_system { args } { dict create pulled 0 unchanged 5 errors {} }
+proc ::scripts::_set_state { args } {}
+proc ::scripts::_health { args } {}
 proc sha256 { opt path } { lindex [exec shasum -a 256 $path] 0 }
 # stash replies in JSON; only its effects are checked here.
 proc yajl { args } { return ::yajl_obj }
@@ -302,7 +320,10 @@ fixture
 proc ::scripts::_manifest_fetch { args } { error "no network" }
 refused "stash: a tracked file stays when the registry can't be asked" \
     {scripts::stash sysA/old/old.tcl} {*synced with the registry*}
-proc ::scripts::_manifest_fetch { args } { return $::REG }
+proc ::scripts::_manifest_fetch { args } {
+    ::scripts::_retired_note $::REG
+    return $::REG
+}
 
 # ---- push never sends one back --------------------------------------------
 
@@ -322,6 +343,132 @@ check "system push: holds back the removed lib it requires" \
 refused "push_file: a removed script is refused" \
     {scripts::push_file sysA chain stim -user dave} {*was deleted from the registry*}
 check "push_file: nothing sent" {$::PUTS eq {}}
+
+# ---- the registry's retired list ------------------------------------------
+#
+# The same tree, plus files with no sync record at all: copies of deleted
+# scripts, and banks only a pattern names.
+
+proc retired { path args } {
+    dict create path $path pattern [expr {[string match {*[*?]*} $path] ? "true" : "false"}] \
+        sums $args
+}
+proc rfixture {} {
+    fixture
+    set ::DELETES {}
+    set ::scripts::sweep_later {}
+    set orphan [put sysA/keep/keep_orphan.tcl orphan]
+    put sysA/keep/keep_changed.tcl "changed here"
+    put sysA/keep/keep_x_bank.tcl "a bank"
+    put sysA/bank_stray.tcl "system level"
+    set lo [put lib/orphan-1.0.tm orphan]
+    dict set ::REG retired [list \
+        [retired sysA/chain/chain.tcl] [retired sysA/old/old.tcl] \
+        [retired sysA/keep/keep_orphan.tcl 0ther $orphan] \
+        [retired sysA/keep/keep_changed.tcl 0ther] \
+        [retired sysA/keep/keep.tcl] \
+        [retired sysA/*/*_bank.tcl] [retired lib/orphan-1.0.tm $lo]]
+    scripts::_retired_note $::REG
+}
+set SWEPT {lib_orphan-1.0.tm sysA_chain_chain.tcl sysA_keep_keep_orphan.tcl sysA_keep_keep_x_bank.tcl}
+
+check "a pattern stays within one directory level" \
+    {[scripts::_retired_match sysA/*/*_bank.tcl sysA/p/x_bank.tcl] &&
+     ![scripts::_retired_match sysA/*_bank.tcl sysA/p/x_bank.tcl]}
+
+rfixture
+set p [scripts::_system_preview sysA [sys_scripts]]
+check "retired: preview lists copies and pattern matches as gone, with the recorded ones" \
+    {[dict get $p gone] eq {chain/chain.tcl chain/chain_stim.tcl keep/keep_orphan.tcl keep/keep_x_bank.tcl}}
+check "retired: a changed file is gone_edited" \
+    {[dict get $p gone_edited] eq {keep/keep_changed.tcl old/old.tcl}}
+check "retired: other local files stay extra" \
+    {[lsort [dict get $p extra]] eq {bank_stray.tcl mine/mine.tcl}}
+
+scripts::pull_all
+check "pull_all moves what is on the list" {[trash] eq $SWEPT}
+check "...reports how many" {[dict get [result] cleaned] == 4 && [dict get [result] errors] eq {}}
+check "...publishes one result" {[llength $::PUBLISHED] == 1}
+check "...leaves edited and unlisted files, and what the registry has" \
+    {[here sysA/old/old.tcl] && [here sysA/keep/keep_changed.tcl] && [here sysA/keep/keep.tcl] &&
+     [here sysA/mine/mine.tcl] && [here lib/mine-1.0.tm] && [here sysA/bank_stray.tcl]}
+check "...and leaves a removed file that is not on the list to the button" \
+    {[here sysA/chain/chain_stim.tcl] && [here lib/chain-1.0.tm]}
+check "...drops only the moved files' records" \
+    {[records sysA] eq {chain/chain_stim.tcl keep/keep.tcl old/old.tcl sysA.tcl}}
+scripts::pull_all
+check "a second pull has nothing to do" {[dict get [result] cleaned] == 0 && [trash] eq $SWEPT}
+
+rfixture
+scripts::pull sysB
+check "pull of another system touches nothing here" {[trash] eq {}}
+scripts::pull sysA beta
+check "pull of another version cleans nothing" {[trash] eq {}}
+scripts::pull sysA
+check "pull of one system cleans that one only" \
+    {[trash] eq [lrange $SWEPT 1 end] && [here lib/orphan-1.0.tm]}
+
+rfixture
+dict unset ::REG retired
+scripts::pull_all
+check "an older registry's manifest (no list) moves nothing" {[trash] eq {}}
+
+rfixture
+dict set ::REG systems {}
+scripts::pull_all
+check "a system gone from the registry: listed files go, by name and content" \
+    {{sysA_keep_keep_orphan.tcl} in [trash] && [here sysA/sysA.tcl] && [here sysA/keep/keep.tcl]}
+
+rfixture
+put sysA/.nosync ""
+scripts::pull_all
+check "a system that ships with dserv is left alone" {[trash] eq {lib_orphan-1.0.tm}}
+
+rfixture
+set ::TREE_WG other
+scripts::pull_all
+check "another workgroup's tree is left alone, and said so" \
+    {[trash] eq {} && [llength [dict get [result] errors]]}
+
+# In use: the loaded protocol's directory, system files, required libs.
+rfixture
+set ::LOADED sysA/keep
+put sysA/sysA.tcl "package require orphan"
+scripts::pull_all
+check "the loaded protocol and its libs are left; its neighbours are not" \
+    {[trash] eq {sysA_chain_chain.tcl} && [dict get [result] errors] eq {}}
+set ::FETCHES {}
+scripts::_sweep_retry
+check "a retry while still in use does not ask the registry" {$::FETCHES eq {} && [llength [trash]] == 1}
+set ::LOADED other/p
+scripts::_sweep_retry
+check "...and once free, the rest goes" {[trash] eq $SWEPT}
+set ::FETCHES {}
+scripts::_sweep_retry
+check "...and then it stops asking" {$::FETCHES eq {}}
+
+rfixture
+set ::RUNNING 1
+scripts::_retired_sweep $::REG
+check "nothing moves while an experiment runs" {[trash] eq {}}
+
+# Not offered for pushing.
+rfixture
+set new [lmap e [dict get [scripts::_push_scan sysA] new] {dict get $e relkey}]
+check "push scan offers no retired name" \
+    {![llength [lsearch -all -regexp $new {orphan|changed|bank.tcl|old|chain}]]}
+set files {}
+scripts::_dirty_scan_system sysA files
+check "the Sync badge does not count them" \
+    {![llength [lsearch -all -regexp $files {orphan|changed|_bank|chain}]]}
+refused "push_file refuses a deleted name" {scripts::push_file sysA keep changed} "*was deleted from the registry*"
+refused "push_file refuses a name a pattern covers" {scripts::push_file sysA keep x_bank} "*does not take files named like*"
+refused "lib_push refuses a deleted lib" {scripts::lib_push orphan-1.0.tm} "*was deleted from the registry*"
+check "...and sent nothing" {$::PUTS eq {} && $::DELETES eq {}}
+scripts::lib_push orphan-1.0.tm -force 1
+check "lib_push -force 1 restores the name first, then pushes" \
+    {[llength $::DELETES] == 1 && [string match "*retired/wg?path=lib/orphan-1.0.tm" [lindex $::DELETES 0]] &&
+     [llength $::PUTS] == 1}
 
 file delete -force $ROOT
 if { $FAIL } { puts "\nFAILURES"; exit 1 }

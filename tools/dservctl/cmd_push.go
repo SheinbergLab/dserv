@@ -153,6 +153,17 @@ func runPush(cfg *Config, args []string) int {
 			systemExists && versionOrMain(version) == "main")
 	}
 
+	// Names the registry will not take (cmd_retired.go). With no manifest to
+	// carry the list (the system is gone) it is fetched; a server without
+	// the endpoint has no list.
+	var retired []retiredEntry
+	var toRestore []string
+	if manifest != nil {
+		retired = parseRetired(manifest)
+	} else if result, err := client.ListRetired(cfg.Workgroup, system); err == nil {
+		retired = parseRetired(result)
+	}
+
 	// Step 3: Compare local files against server checksums
 	type pendingPush struct {
 		info    scriptInfo
@@ -196,7 +207,10 @@ func runPush(cfg *Config, args []string) int {
 	if addNew {
 		localOnly, skippedDirs, misnamed := findLocalOnlyScripts(system, dir, serverScripts)
 		localOnly, held := holdDeletedUpstream(localOnly, goneUpstream)
-		reportHeldDeleted(system, dir, held)
+		localOnly, restore, deleted, blocked := holdRetired(system, localOnly, retired, restoreDeleted)
+		toRestore = restore
+		reportHeldDeleted(system, dir, append(held, deleted...))
+		reportRetiredBlocked(blocked)
 		for _, lo := range localOnly {
 			newScripts = append(newScripts, pendingPush{
 				info:    lo.info,
@@ -227,7 +241,9 @@ func runPush(cfg *Config, args []string) int {
 		if !addNew {
 			localOnly, skippedDirs, misnamed := findLocalOnlyScripts(system, dir, serverScripts)
 			localOnly, held := holdDeletedUpstream(localOnly, goneUpstream)
-			reportHeldDeleted(system, dir, held)
+			localOnly, _, deleted, blocked := holdRetired(system, localOnly, retired, false)
+			reportHeldDeleted(system, dir, append(held, deleted...))
+			reportRetiredBlocked(blocked)
 			if len(localOnly) > 0 {
 				fmt.Printf("%d local-only script(s) not pushed (use --add to include)\n", len(localOnly))
 			}
@@ -293,6 +309,14 @@ func runPush(cfg *Config, args []string) int {
 		}
 		fmt.Printf("Unchanged: %d\n", unchanged)
 		return 0
+	}
+
+	// --restore-deleted: the registry takes these names again
+	for _, p := range toRestore {
+		if err := client.restoreRetired(cfg.Workgroup, p); err != nil {
+			PrintError("restoring %s: %v", p, err)
+			return 1
+		}
 	}
 
 	// Step 5: Scaffold system if it doesn't exist

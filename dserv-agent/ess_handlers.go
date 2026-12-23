@@ -31,6 +31,9 @@ func (r *ESSRegistry) RegisterHandlers(mux *http.ServeMux, authMiddleware func(h
 	mux.HandleFunc("/api/v1/ess/libs", authMiddleware(r.handleListLibs))
 	mux.HandleFunc("/api/v1/ess/lib/", authMiddleware(r.handleLib))
 
+	// Names that were deleted, or that are not wanted
+	mux.HandleFunc("/api/v1/ess/retired/", authMiddleware(r.handleRetired))
+
 	// Projects
 	mux.HandleFunc("/api/v1/ess/projects", authMiddleware(r.handleListProjects))
 	mux.HandleFunc("/api/v1/ess/project/", authMiddleware(r.handleProject))
@@ -215,7 +218,7 @@ func (r *ESSRegistry) handleScript(w http.ResponseWriter, req *http.Request) {
 		}
 
 		if err := r.SaveScript(script, saveReq.ExpectedChecksum, saveReq.Comment); err != nil {
-			if writeTooLarge(w, err) {
+			if writeTooLarge(w, err) || writeRetired(w, err) {
 				return
 			}
 			if strings.Contains(err.Error(), "conflict") {
@@ -233,7 +236,8 @@ func (r *ESSRegistry) handleScript(w http.ResponseWriter, req *http.Request) {
 		})
 
 	case http.MethodDelete:
-		deleted, err := r.DeleteScript(workgroup, systemName, protocol, scriptType)
+		deleted, err := r.DeleteScript(workgroup, systemName, protocol, scriptType,
+			req.URL.Query().Get("by"), req.URL.Query().Get("comment"))
 		if err != nil {
 			if strings.Contains(err.Error(), "not found") {
 				writeJSON(w, 404, map[string]string{"error": err.Error()})
@@ -340,7 +344,13 @@ func (r *ESSRegistry) handleListLibs(w http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	writeJSON(w, 200, map[string]interface{}{"workgroup": workgroup, "libs": summaries})
+	retired, err := r.ListRetired(workgroup, "lib")
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, 200, map[string]interface{}{"workgroup": workgroup, "libs": summaries, "retired": retired})
 }
 
 // GET/PUT/DELETE /api/v1/ess/lib/{workgroup}/{name}/{version}
@@ -403,7 +413,7 @@ func (r *ESSRegistry) handleLib(w http.ResponseWriter, req *http.Request) {
 
 		id, err := r.SaveLib(lib)
 		if err != nil {
-			if writeTooLarge(w, err) {
+			if writeTooLarge(w, err) || writeRetired(w, err) {
 				return
 			}
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -421,7 +431,8 @@ func (r *ESSRegistry) handleLib(w http.ResponseWriter, req *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": "Version required for DELETE"})
 			return
 		}
-		if err := r.DeleteLib(workgroup, name, version); err != nil {
+		if err := r.DeleteLib(workgroup, name, version,
+			req.URL.Query().Get("by"), req.URL.Query().Get("comment")); err != nil {
 			if strings.Contains(err.Error(), "not found") {
 				writeJSON(w, 404, map[string]string{"error": err.Error()})
 			} else {
