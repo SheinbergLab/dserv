@@ -27,7 +27,7 @@ func init() {
 		{"get", "Get a datapoint value (dservGet)", runGet},
 		{"set", "Set a datapoint value (dservSet)", runSet},
 		{"touch", "Touch a datapoint (notify subscribers)", runTouch},
-		{"clear", "Clear datapoint(s) (dservClear)", runClear},
+		{"clear", "Clear named datapoints (--all: every one)", runClear},
 		{"listen", "Subscribe to datapoint updates", runListen},
 		{"status", "Show agent and dserv status", runStatus},
 		{"mesh", "List mesh nodes", runMesh},
